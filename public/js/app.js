@@ -946,11 +946,13 @@
 
   /* ----------------------------------------------------------------- SELL */
   WC.S.sellPhotos = [];
+  WC.actions['sell-again'] = () => { const f = document.querySelector('form'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
   route('/sell', async () => {
     if (!WC.S.user) return { redirect: '/login' };
     const { listings } = await api('/api/listings?mine=1');
     const cat = WC.S.catalog;
     const rate = cat.settings.commission_rate;
+    if (location.hash.includes('list=1')) setTimeout(() => { const b = document.getElementById('sell-listings'); if (b) b.scrollIntoView({ block: 'start' }); }, 60);
     return shell({
       title: 'بيع ساعتك',
       sub: 'اعرضها علينا، وإحنا نسوقها ونبيعها',
@@ -989,16 +991,18 @@
           <button class="btn gold" type="submit">إرسال العرض للمراجعة</button>
         </form>
 
-        <section class="stack">
+        <section class="stack" id="sell-listings">
           <div class="section-title"><h2>عروضي</h2></div>
+          ${WC.S.sellJustSent ? `<div class="help-note info">تم إرسال عرضك. هيظهر هنا بحالة «قيد المراجعة» لحد ما الإدارة تراجعه وتنشره في المتجر.</div>` : ''}
           ${!listings.length ? `<div class="card center"><p class="small muted">مفيش عروض لسه.</p></div>` : listings.map((l) => `
             <div class="card stack">
               <div class="row-between">
                 <div><b class="small">${esc(l.brand)} ${esc(l.model || '')}</b><div class="tiny muted">${money(l.asking_price)} · ${esc((cat.conditions.find((c) => c.code === l.condition) || {}).ar || '')}</div></div>
-                ${l.status === 'approved' ? '<span class="pill ok">منشور</span>' : l.status === 'rejected' ? '<span class="pill danger">محتاج تعديل</span>' : l.status === 'sold' ? '<span class="pill gold">اتباعت</span>' : '<span class="pill warn">قيد المراجعة</span>'}
+                ${l.status === 'approved' ? '<span class="pill ok">منشور</span>' : l.status === 'rejected' ? '<span class="pill danger">مرفوض</span>' : l.status === 'sold' ? '<span class="pill gold">اتباعت</span>' : '<span class="pill warn">قيد المراجعة</span>'}
               </div>
               ${l.photos && l.photos.length ? `<div class="photo-grid">${l.photos.slice(0, 4).map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div>` : ''}
-              ${l.admin_note ? `<p class="tiny" style="color:var(--danger)">ملاحظة الإدارة: ${esc(l.admin_note)}</p>` : ''}
+              ${l.admin_note ? `<p class="small" style="color:var(--danger)">سبب الرفض: ${esc(l.admin_note)}</p>` : ''}
+              ${l.status === 'rejected' ? `<button class="btn sm soft" data-act="sell-again">عدّل العرض وابعت تاني</button>` : ''}
               <div class="tiny muted">${dateFmt(l.created_at)}</div>
             </div>`).join('')}
         </section>
@@ -1025,8 +1029,11 @@
     try {
       await api('/api/listings', { method: 'POST', form: fd });
       WC.S.sellPhotos = [];
+      WC.S.sellJustSent = true;
       toast('تم إرسال العرض للمراجعة', 'ok');
-      render();
+      await render();
+      const box = document.getElementById('sell-listings');
+      if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) { toast(e.message, 'err'); }
     finally { btn.disabled = false; }
   };
@@ -1101,7 +1108,7 @@
       { to: '/account/warranties', ico: 'shield', label: 'ضماناتي', sub: 'أرقام الضمان ومدته' },
       { to: '/account/addresses', ico: 'pin', label: 'عناويني', sub: 'عناوين الاستلام' },
       { to: '/account/notifications', ico: 'bell', label: 'الإشعارات', sub: WC.S.unread ? `${WC.S.unread} جديد` : 'كل حاجة مقروءة' },
-      { to: '/sell', ico: 'tag', label: 'عروض البيع', sub: 'ساعاتك المعروضة' },
+      { to: '/sell?list=1', ico: 'tag', label: 'عروض البيع', sub: 'ساعاتك المعروضة' },
     ];
     return shell({
       title: 'حسابي',
