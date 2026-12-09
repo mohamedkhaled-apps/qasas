@@ -164,6 +164,51 @@ function photoList(table, column, id, stage) {
 function quoteFor(orderId) {
   return get('SELECT * FROM quotes WHERE order_id = ? ORDER BY id DESC LIMIT 1', [orderId]);
 }
+function intakeFor(orderId) {
+  return get('SELECT * FROM intake_receipts WHERE order_id = ?', [orderId]);
+}
+function parseList(text) {
+  try {
+    const v = JSON.parse(text || '[]');
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+  } catch { return []; }
+}
+function intakeView(ir, opts = {}) {
+  if (!ir) return null;
+  return {
+    id: ir.id, token: ir.token, receiver_name: ir.receiver_name,
+    customer_name: ir.customer_name, customer_phone: ir.customer_phone,
+    brand: ir.brand, model: ir.model, serial_no: ir.serial_no, watch_type: ir.watch_type,
+    service_name: ir.service_name, accessories: parseList(ir.accessories),
+    condition_notes: ir.condition_notes, problem_notes: ir.problem_notes,
+    estimate_min: ir.estimate_min, estimate_max: ir.estimate_max,
+    has_signature: !!ir.signature, created_at: ir.created_at, updated_at: ir.updated_at,
+    photos: photoList('order_photos', 'order_id', ir.order_id, 'intake'),
+    ...(opts.signature ? { signature: ir.signature } : {}),
+  };
+}
+/* Every order status says what the shop should do next, or why nothing is
+   waiting on them right now. The order screen always shows this. */
+const NEXT_STEPS = {
+  requested:         { title: 'أكد الحجز مع العميل', action: 'confirmed', hint: 'لما تتفق مع العميل على ميعاد الاستلام، أكد الحجز. بعد كده إيصال الاستلام بيتفتح للمندوب.' },
+  confirmed:         { title: 'سجّل إيصال الاستلام', action: 'intake', hint: 'المندوب بيملي استمارة الاستلام وقت ما ياخد الساعة: الملحقات والحالة والتقدير وتوقيع العميل.' },
+  received:          { title: 'ابدأ الفحص', action: 'inspecting', hint: 'الساعة عند الورشة. سجّل بداية الفحص عشان العميل يشوف التحديث.' },
+  inspecting:        { title: 'ابعت عرض السعر للعميل', action: 'quote', hint: 'اكتب بنود عرض السعر في كارت عرض السعر تحت وابعته، والعميل بيوافق من التطبيق.' },
+  awaiting_approval: { title: 'مستنيين موافقة العميل على السعر', hint: 'الطلب واقف لحد ما العميل يوافق أو يرفض من التطبيق. مفيش خطوة من عندك دلوقتي.' },
+  repairing:         { title: 'خلّص الإصلاح وسجّله', action: 'repaired', hint: 'لما الشغل يخلص سجّل «تم الإصلاح» عشان تجهّز الضمان والتسليم.' },
+  repaired:          { title: 'سلّم الساعة للمندوب', action: 'out_for_delivery', hint: 'سجّل إن الساعة خرجت للتسليم.' },
+  out_for_delivery:  { title: 'أكد تسليم الساعة', action: 'delivered', hint: 'التسليم محتاج عرض سعر موافق عليه وضمان مُصدر.' },
+  delivered:         { title: 'الطلب اتسلم وخلص', hint: 'تقدر تطبع الفاتورة وكارت الضمان من كارت الطباعة.' },
+  cancelled:         { title: 'الطلب ملغي', hint: 'مفيش خطوة جاية على طلب ملغي.' },
+};
+function nextStepFor(o, ir) {
+  if (o.status === 'confirmed' && ir) return { ...NEXT_STEPS.received, available: true, reason: null };
+  const s = NEXT_STEPS[o.status] || { title: 'حالة غير معروفة', hint: '' };
+  const available = !!s.action;
+  return { title: s.title, hint: s.hint || '', action: s.action || null, available,
+           reason: available ? null : (s.hint || null) };
+}
+
 function serializeOrder(o, { full = true } = {}) {
   const base = {
     id: o.id, order_no: o.order_no, status: o.status, status_label: STATUS_AR[o.status] || o.status,
@@ -179,9 +224,12 @@ function serializeOrder(o, { full = true } = {}) {
   };
   if (!full) return base;
   const quote = quoteFor(o.id);
+  const ir = intakeFor(o.id);
   const report = get('SELECT * FROM technician_reports WHERE order_id = ? ORDER BY id DESC LIMIT 1', [o.id]);
   return {
     ...base,
+    intake: intakeView(ir),
+    next_step: nextStepFor(o, ir),
     description: o.description, address_text: o.address_text, contact_phone: o.contact_phone,
     technician_id: o.technician_id, technician_name: o.technician_name || null, admin_note: o.admin_note,
     photos: photoList('order_photos', 'order_id', o.id, 'intake'),
@@ -1035,6 +1083,99 @@ app.patch('/api/admin/orders/:id/intake', requireRole('admin', 'receptionist', '
   res.json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id])) });
 });
 
+/* ------------------------------------- إيصال الاستلام: نموذج كامل + مشاركة */
+function intakeLockReason(row) {
+  if (row.status === 'cancelled') return 'الطلب ملغي، مفيش استلام.';
+  if (row.status === 'requested') return 'الطلب لسه مستني تأكيد العميل. أكد الحجز الأول عشان استمارة الاستلام تتفتح.';
+  return null;
+}
+
+app.get('/api/orders/:id/intake', requireAuth, (req, res) => {
+  const row = loadOrderFor(req, res);
+  if (!row) return;
+  const staff = ['admin', 'receptionist', 'technician'].includes(req.user.role);
+  const reason = staff ? intakeLockReason(row) : 'الإيصال بيتملى من الورشة أو المندوب.';
+  res.json({ intake: intakeView(intakeFor(row.id)), can_edit: staff && !reason, reason, status: row.status });
+});
+
+app.put('/api/admin/orders/:id/intake', requireRole('admin', 'receptionist', 'technician'), (req, res) => {
+  const row = get(`${ORDER_SELECT} WHERE o.id = ?`, [int(req.params.id)]);
+  if (!row) return bad(res, 404, 'الطلب مش موجود');
+  const locked = intakeLockReason(row);
+  if (locked) return bad(res, 409, locked);
+  const b = req.body || {};
+  const accessories = Array.isArray(b.accessories)
+    ? b.accessories.map((x) => str(x, 40)).filter(Boolean).slice(0, 12) : [];
+  const sig = typeof b.signature === 'string' && b.signature.startsWith('data:image/')
+    ? b.signature.slice(0, 400000) : null;
+  const f = {
+    receiver_name: str(b.receiver_name, 80) || req.user.name || null,
+    customer_name: str(b.customer_name, 80) || row.customer_name,
+    customer_phone: str(b.customer_phone, 30) || row.contact_phone || row.customer_phone,
+    brand: str(b.brand, 60) || row.brand,
+    model: str(b.model, 60) || row.model,
+    serial_no: str(b.serial_no, 60) || null,
+    watch_type: str(b.watch_type, 20) || row.watch_type,
+    accessories: JSON.stringify(accessories),
+    condition_notes: str(b.condition_notes, 800) || null,
+    problem_notes: str(b.problem_notes, 800) || row.description || null,
+    estimate_min: num(b.estimate_min) || row.estimate_min,
+    estimate_max: num(b.estimate_max) || row.estimate_max,
+  };
+  let created = false;
+  tx(() => {
+    const existing = intakeFor(row.id);
+    if (existing) {
+      run(`UPDATE intake_receipts SET receiver_name = ?, customer_name = ?, customer_phone = ?, brand = ?, model = ?,
+           serial_no = ?, watch_type = ?, service_name = ?, accessories = ?, condition_notes = ?, problem_notes = ?,
+           estimate_min = ?, estimate_max = ?, signature = COALESCE(?, signature), updated_by = ?, updated_at = ?
+           WHERE id = ?`,
+        [f.receiver_name, f.customer_name, f.customer_phone, f.brand, f.model, f.serial_no, f.watch_type,
+         row.service_name, f.accessories, f.condition_notes, f.problem_notes, f.estimate_min, f.estimate_max,
+         sig, req.user.id, iso(), existing.id]);
+      run('UPDATE orders SET serial_no = COALESCE(?, serial_no), updated_at = ? WHERE id = ?', [f.serial_no, iso(), row.id]);
+      addEvent(row.id, row.status, 'تم تعديل إيصال الاستلام', req.user);
+    } else {
+      created = true;
+      const token = crypto.randomBytes(9).toString('base64url');
+      run(`INSERT INTO intake_receipts(order_id, token, receiver_name, customer_name, customer_phone, brand, model,
+           serial_no, watch_type, service_name, accessories, condition_notes, problem_notes, estimate_min, estimate_max,
+           signature, created_by, created_at, updated_by, updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [row.id, token, f.receiver_name, f.customer_name, f.customer_phone, f.brand, f.model, f.serial_no,
+         f.watch_type, row.service_name, f.accessories, f.condition_notes, f.problem_notes, f.estimate_min,
+         f.estimate_max, sig, req.user.id, iso(), req.user.id, iso()]);
+      run('UPDATE orders SET serial_no = COALESCE(?, serial_no), updated_at = ? WHERE id = ?', [f.serial_no, iso(), row.id]);
+      addEvent(row.id, row.status, 'تم تسجيل إيصال الاستلام', req.user);
+      if (row.status === 'confirmed') {
+        run('UPDATE orders SET status = ?, updated_at = ? WHERE id = ?', ['received', iso(), row.id]);
+        addEvent(row.id, 'received', 'تم استلام الساعة بإيصال', req.user);
+        notify(row.user_id, STATUS_AR.received, (STATUSES.find((s) => s.code === 'received') || {}).hint, 'order', `#/orders/${row.id}`);
+      }
+    }
+  });
+  const fresh = get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id]);
+  res.json({ order: serializeOrder(fresh), intake: intakeView(intakeFor(row.id)), created });
+});
+
+/* صفحة الإيصال اللي بتتبعت على واتساب: لينك مقروء بس، من غير تسجيل دخول. */
+app.get('/r/intake/:token', (req, res) => {
+  const ir = get('SELECT * FROM intake_receipts WHERE token = ?', [String(req.params.token || '')]);
+  if (!ir) {
+    return res.status(404).type('html').send(
+      '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><title>الإيصال مش موجود</title>' +
+      '<p style="font-family:system-ui;padding:48px 24px;text-align:center">الإيصال ده مش موجود أو اتشال.</p></html>');
+  }
+  const row = get(`${ORDER_SELECT} WHERE o.id = ?`, [ir.order_id]);
+  if (!row) return res.status(404).end();
+  const html = printDoc.render('intake', {
+    order: serializeOrder(row), intake: intakeView(ir, { signature: true }), settings: settingsMap(),
+    service: get('SELECT * FROM service_types WHERE id = ?', [row.service_type_id]),
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('html').send(html);
+});
+
 app.post('/api/admin/orders/:id/photos', requireRole('admin', 'receptionist', 'technician'), upload.array('photos', 5), (req, res) => {
   const row = loadOrderFor(req, res);
   if (!row) return;
@@ -1180,9 +1321,12 @@ app.get('/print/:kind/:id', (req, res) => {
   const warranty = get('SELECT * FROM warranties WHERE order_id = ? ORDER BY id DESC LIMIT 1', [row.id]);
   if (kind === 'quote' && !quote) return bad(res, 404, 'مفيش عرض سعر على الطلب ده');
   if (kind === 'warranty' && !warranty) return bad(res, 404, 'مفيش ضمان على الطلب ده');
+  const intake = intakeFor(row.id);
+  if (kind === 'intake' && !intake) return bad(res, 404, 'لسه مفيش إيصال استلام محفوظ على الطلب ده');
   const html = printDoc.render(kind, {
     order: serializeOrder(row),
     quote, warranty,
+    intake: intakeView(intake, { signature: true }),
     money: orderBalance(row.id, quote),
     settings: settingsMap(),
     service: get('SELECT * FROM service_types WHERE id = ?', [row.service_type_id]),

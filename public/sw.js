@@ -1,5 +1,5 @@
 /* Qasas service worker: app shell cache + offline fallback. */
-const VERSION = 'qasas-v9';
+const VERSION = 'qasas-v10';
 const SHELL = [
   '/', '/index.html', '/css/app.css?v=9', '/js/app.js?v=9', '/js/admin.js?v=9',
   '/manifest.webmanifest', '/img/logo.svg', '/img/icon-192.png', '/img/icon-512.png',

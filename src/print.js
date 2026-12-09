@@ -21,7 +21,7 @@ function page({ title, body }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
-<link rel="stylesheet" href="/css/print.css?v=9">
+<link rel="stylesheet" href="/css/print.css?v=10">
 </head>
 <body>
 <div class="toolbar">
@@ -29,7 +29,7 @@ function page({ title, body }) {
   <button class="btn ghost" data-back>رجوع</button>
 </div>
 <main class="doc">${body}</main>
-<script src="/js/print.js?v=9" defer></script>
+<script src="/js/print.js?v=10" defer></script>
 </body>
 </html>`;
 }
@@ -52,6 +52,8 @@ function header(settings, docTitle, docNo, docDate) {
     </div>
   </header>`;
 }
+
+const WATCH_AR = { male: 'رجالي', female: 'حريمي', smart: 'ساعة ذكية', classic: 'كلاسيك' };
 
 const row = (label, value) => (value === undefined || value === null || value === ''
   ? '' : `<div class="kv"><span>${esc(label)}</span><b>${esc(value)}</b></div>`);
@@ -198,7 +200,61 @@ function warranty(ctx) {
   });
 }
 
-const KINDS = { receipt, quote, warranty };
+
+/* ---------------------------------------- إيصال الاستلام (اللي اتحفظ) */
+function intake(ctx) {
+  const { order: o, intake: ir, settings } = ctx;
+  const acc = (ir.accessories || []);
+  const photos = ir.photos || [];
+  return page({
+    title: `إيصال استلام ${o.order_no}`,
+    body: `
+    ${header(settings, 'إيصال استلام ساعة', o.order_no, ir.created_at)}
+    <section class="block">
+      <h2>بيانات العميل</h2>
+      <div class="grid2">
+        ${row('الاسم', ir.customer_name || o.customer_name)}
+        ${row('الموبايل', ir.customer_phone || o.contact_phone || o.customer_phone)}
+        ${row('طريقة الاستلام', o.pickup_method === 'home' ? 'استلام من البيت' : 'تسليم في الفرع')}
+        ${row('المستلم', ir.receiver_name)}
+      </div>
+      ${o.address_text ? `<div class="kv wide"><span>العنوان</span><b>${esc(o.address_text)}</b></div>` : ''}
+    </section>
+    <section class="block">
+      <h2>بيانات الساعة</h2>
+      <div class="grid2">
+        ${row('الماركة', ir.brand || o.brand)}
+        ${row('الموديل', ir.model || o.model)}
+        ${row('النوع', WATCH_AR[ir.watch_type] || ir.watch_type)}
+        ${row('الخدمة', ir.service_name || o.service_name)}
+        ${row('رقم السيريال', ir.serial_no)}
+      </div>
+      ${ir.problem_notes ? `<div class="kv wide"><span>العيب كما وصفه العميل</span><b>${esc(ir.problem_notes)}</b></div>` : ''}
+    </section>
+    <section class="block">
+      <h2>الملحقات وحالة الساعة</h2>
+      <div class="kv wide"><span>الملحقات المستلمة</span><b>${acc.length ? acc.map(esc).join(' · ') : 'الساعة بس'}</b></div>
+      ${ir.condition_notes ? `<div class="kv wide"><span>حالة الساعة وقت الاستلام</span><b>${esc(ir.condition_notes)}</b></div>` : ''}
+      <div class="kv wide"><span>صور وقت الاستلام</span><b>${photos.length} صورة</b></div>
+    </section>
+    <section class="block">
+      <h2>التقدير المبدئي</h2>
+      <div class="kv wide"><span>نطاق السعر</span><b>${money(ir.estimate_min)} إلى ${money(ir.estimate_max)}</b></div>
+      <p class="note">النطاق ده تقدير مبدئي وقت الاستلام. بعد الفحص بيتبعت للعميل عرض سعر على التطبيق، والشغل مبيبدأش غير بعد موافقته.</p>
+    </section>
+    ${photos.length ? `<section class="block"><h2>صور الساعة وقت الاستلام</h2><div class="doc-photos">${photos.map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div></section>` : ''}
+    <div class="signs">
+      <div class="sign"><span>توقيع العميل</span>${ir.signature ? `<img class="sig" src="${esc(ir.signature)}" alt="">` : '<i></i>'}</div>
+      <div class="sign"><span>توقيع المستلم</span><i></i></div>
+    </div>
+    <footer class="doc-foot">
+      <span>متابعة الطلب من التطبيق: رقم الطلب ${esc(o.order_no)}</span>
+      <span>${esc(settings.shop_name || '')} · ${esc(settings.shop_phone || '')}</span>
+    </footer>`,
+  });
+}
+
+const KINDS = { receipt, quote, warranty, intake };
 
 function render(kind, ctx) {
   const fn = KINDS[kind];

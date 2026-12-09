@@ -97,6 +97,104 @@
   };
 
   /* ------------------------------------------------------------- overview */
+  /* -------------------------------------------- الخطوة الجاية وإيصال الاستلام */
+  function nextStepCard(o) {
+    const n = o.next_step || {};
+    let btn = '';
+    if (n.available) {
+      if (n.action === 'intake') btn = `<a class="btn gold" href="#/admin/orders/${o.id}/intake">افتح إيصال الاستلام</a>`;
+      else if (n.action === 'quote') btn = `<button class="btn gold" type="button" data-act="scroll-quote">اكتب عرض السعر تحت</button>`;
+      else btn = `<button class="btn gold" type="button" data-act="admin-next" data-id="${o.id}" data-status="${esc(n.action)}">${esc(n.title)}</button>`;
+    }
+    return `<div class="card stack" style="border-color:#eddfc0;grid-column:1/-1">
+      <div class="row-between"><b class="small">الخطوة الجاية</b>${n.available ? '<span class="pill gold">متاحة دلوقتي</span>' : '<span class="pill">مستنية</span>'}</div>
+      <div class="bold" style="font-size:16px">${esc(n.title || '—')}</div>
+      <p class="small muted">${esc(n.reason || n.hint || '')}</p>
+      ${btn}
+    </div>`;
+  }
+  WC.actions['admin-next'] = async (d) => {
+    try {
+      await api(`/api/admin/orders/${d.id}`, { method: 'PATCH', body: { status: d.status } });
+      toast('اتحدثت الحالة', 'ok');
+      WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  WC.actions['scroll-quote'] = () => {
+    const f = document.querySelector('[data-form="admin-quote"]');
+    if (f) f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+  const receiptUrl = (token) => `${location.origin}/r/intake/${token}`;
+  WC.actions['share-receipt'] = async (d) => {
+    const url = receiptUrl(d.token);
+    const text = d.text || '';
+    if (navigator.share) {
+      try { await navigator.share({ title: 'إيصال استلام', text, url }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    try { await navigator.clipboard.writeText(url); toast('اتنسخ لينك الإيصال. الصقه في واتساب.', 'ok'); }
+    catch (e) { toast(url, 'ok'); }
+  };
+  WC.actions['wa-receipt'] = (d) => {
+    const raw = String(d.phone || '').replace(/[^0-9]/g, '');
+    const intl = raw.startsWith('0') ? '2' + raw : raw;
+    const msg = `${d.text || ''}\n${receiptUrl(d.token)}`;
+    window.open(`https://wa.me/${intl}?text=${encodeURIComponent(msg)}`, '_blank');
+  };
+  WC.actions['sig-clear'] = () => {
+    const c = document.querySelector('canvas[data-sig]');
+    if (!c) return;
+    const cx = c.getContext('2d');
+    cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+    delete c.dataset.drawn;
+  };
+  function initSigPad() {
+    const c = document.querySelector('canvas[data-sig]');
+    if (!c || c.dataset.bound) return;
+    c.dataset.bound = '1';
+    const cx = c.getContext('2d');
+    cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+    cx.lineWidth = 2.6; cx.lineCap = 'round'; cx.strokeStyle = '#0b1a2b';
+    let drawing = false;
+    const pt = (e) => {
+      const r = c.getBoundingClientRect();
+      const t = (e.touches && e.touches[0]) ? e.touches[0] : e;
+      return { x: (t.clientX - r.left) * (c.width / r.width), y: (t.clientY - r.top) * (c.height / r.height) };
+    };
+    const start = (e) => { drawing = true; const p = pt(e); cx.beginPath(); cx.moveTo(p.x, p.y); e.preventDefault(); };
+    const move = (e) => { if (!drawing) return; const p = pt(e); cx.lineTo(p.x, p.y); cx.stroke(); c.dataset.drawn = '1'; e.preventDefault(); };
+    const stop = () => { drawing = false; };
+    c.addEventListener('mousedown', start);
+    c.addEventListener('mousemove', move);
+    c.addEventListener('mouseup', stop);
+    c.addEventListener('mouseleave', stop);
+    c.addEventListener('touchstart', start, { passive: false });
+    c.addEventListener('touchmove', move, { passive: false });
+    c.addEventListener('touchend', stop);
+  }
+  if (document.body) new MutationObserver(() => initSigPad()).observe(document.body, { childList: true, subtree: true });
+
+  WC.forms['admin-intake-full'] = async (form) => {
+    const fd = new FormData(form);
+    const canvas = form.querySelector('canvas[data-sig]');
+    const accs = Array.from(form.querySelectorAll('input[name="acc"]:checked')).map((x) => x.value);
+    const extra = String(fd.get('accessories_extra') || '').split(/[،,]/).map((x) => x.trim()).filter(Boolean);
+    const body = {
+      receiver_name: fd.get('receiver_name'), customer_name: fd.get('customer_name'),
+      customer_phone: fd.get('customer_phone'), brand: fd.get('brand'), model: fd.get('model'),
+      watch_type: fd.get('watch_type'), serial_no: fd.get('serial_no'),
+      condition_notes: fd.get('condition_notes'), problem_notes: fd.get('problem_notes'),
+      estimate_min: fd.get('estimate_min'), estimate_max: fd.get('estimate_max'),
+      accessories: accs.concat(extra),
+      signature: canvas && canvas.dataset.drawn ? canvas.toDataURL('image/png') : null,
+    };
+    try {
+      await api(`/api/admin/orders/${form.dataset.id}/intake`, { method: 'PUT', body });
+      toast('الإيصال اتحفظ', 'ok');
+      WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
   route('/admin', async () => {
     const g = adminGuard(); if (g) return g;
     const o = await api('/api/admin/overview');
@@ -187,6 +285,8 @@
         <a class="btn sm soft" href="#/admin/orders">كل الطلبات</a>
       </div>
 
+      ${nextStepCard(o)}
+
       <div class="card stack">
         <b class="small">بيانات العميل والاستلام</b>
         <div class="quote-line"><span>العميل</span><span>${esc(o.customer_name || '')}</span></div>
@@ -236,6 +336,9 @@
 
       <div class="card stack">
         <b class="small">تفاصيل الاستلام</b>
+        ${o.intake
+          ? `<div class="row-between"><span class="pill ok">إيصال الاستلام محفوظ</span><a class="btn sm soft" href="#/admin/orders/${o.id}/intake">تعديل الإيصال</a></div>`
+          : `<p class="small muted">${esc((o.next_step || {}).reason || 'الاستمارة الكاملة بتتفتح من كارت «الخطوة الجاية» فوق.')}</p>`}
         <form class="form-grid" data-form="admin-intake" data-id="${o.id}">
           <div class="field"><label>رقم السيريال</label><input class="input" name="serial_no" value="${esc(o.serial_no || '')}" placeholder="اختياري"></div>
           <div class="row" style="gap:16px;flex-wrap:wrap">
@@ -415,6 +518,66 @@
   };
 
   /* ------------------------------------------------------------- listings */
+  route('/admin/orders/:id/intake', async (m) => {
+    const g = guard(); if (g) return g;
+    const { order: o } = await api(`/api/orders/${m.id}`);
+    const ir = o.intake || {};
+    const accs = ir.accessories || [];
+    const accOptions = ['علبة', 'سوار إضافي', 'أوراق الضمان', 'شنطة', 'قطعة الغيار القديمة'];
+    const locked = o.status === 'requested' || o.status === 'cancelled';
+    const types = WC.S.catalog.watchTypes || [];
+    const shareRow = o.intake ? `
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn gold" type="button" data-act="share-receipt" data-token="${esc(o.intake.token)}" data-text="إيصال استلام ${esc(o.order_no)} من قصاص">ابعت الإيصال (شير الموبايل)</button>
+        <button class="btn soft" type="button" data-act="wa-receipt" data-token="${esc(o.intake.token)}" data-phone="${esc(o.contact_phone || o.customer_phone || '')}" data-text="إيصال استلام ${esc(o.order_no)} من قصاص">واتساب للعميل</button>
+        <button class="btn soft" type="button" data-act="wa-receipt" data-token="${esc(o.intake.token)}" data-phone="${esc(WC.S.catalog.settings.shop_phone || '')}" data-text="إيصال استلام ${esc(o.order_no)} من قصاص">واتساب للشركة</button>
+        <a class="btn soft" href="/print/intake/${o.id}" target="_blank" rel="noopener">طباعة / PDF</a>
+      </div>` : '';
+    return adminShell('/admin/orders', `إيصال استلام ${o.order_no}`, `${esc(o.brand)} · ${esc(o.customer_name || '')}`, `
+      <div class="stack" style="max-width:820px">
+        <div class="card stack">
+          <div class="row-between"><b>إيصال استلام الساعة</b><span class="pill ${o.intake ? 'ok' : 'gold'}">${o.intake ? 'محفوظ' : 'لسه متسجلش'}</span></div>
+          <p class="small muted">${esc((o.next_step || {}).hint || '')}</p>
+          ${shareRow}
+          ${o.intake ? '<p class="tiny muted">الزرار الأول بيفتح شير الموبايل: اختار واتساب وابعت. التاني بيفتح واتساب على رقم العميل، والتالت على رقم الشركة.</p>' : ''}
+        </div>
+        ${locked ? `<div class="help-note">${esc((o.next_step || {}).reason || 'مش متاح دلوقتي.')}</div>` : `
+        <form class="card form-grid" data-form="admin-intake-full" data-id="${o.id}">
+          <b class="small">الاستمارة</b>
+          <div class="form-grid two">
+            <div class="field"><label>اسم المستلم (المندوب)</label><input class="input" name="receiver_name" value="${esc(ir.receiver_name || '')}" required></div>
+            <div class="field"><label>اسم العميل</label><input class="input" name="customer_name" value="${esc(ir.customer_name || o.customer_name || '')}" required></div>
+            <div class="field"><label>موبايل العميل</label><input class="input" name="customer_phone" inputmode="tel" value="${esc(ir.customer_phone || o.contact_phone || o.customer_phone || '')}"></div>
+            <div class="field"><label>الماركة</label><input class="input" name="brand" value="${esc(ir.brand || o.brand || '')}"></div>
+            <div class="field"><label>الموديل</label><input class="input" name="model" value="${esc(ir.model || o.model || '')}"></div>
+            <div class="field"><label>النوع</label><select class="select" name="watch_type">${types.map((t) => `<option value="${t.code}" ${(ir.watch_type || o.watch_type) === t.code ? 'selected' : ''}>${esc(t.ar)}</option>`).join('')}</select></div>
+            <div class="field"><label>رقم السيريال</label><input class="input" name="serial_no" value="${esc(ir.serial_no || o.serial_no || '')}" placeholder="اختياري"></div>
+          </div>
+          <div class="field"><label>الملحقات المستلمة</label>
+            <div class="row" style="gap:14px;flex-wrap:wrap">
+              ${accOptions.map((a) => `<label class="check"><input type="checkbox" name="acc" value="${esc(a)}" ${accs.includes(a) ? 'checked' : ''}> ${esc(a)}</label>`).join('')}
+            </div>
+            <input class="input" name="accessories_extra" placeholder="حاجة تانية (افصل بفاصلة)" style="margin-top:8px">
+          </div>
+          <div class="field"><label>حالة الساعة وقت الاستلام</label><textarea class="textarea" name="condition_notes" placeholder="خدوش، كسر في الزجاج، السوار مقطوع...">${esc(ir.condition_notes || '')}</textarea></div>
+          <div class="field"><label>العيب كما وصفه العميل</label><textarea class="textarea" name="problem_notes">${esc(ir.problem_notes || o.description || '')}</textarea></div>
+          <div class="form-grid two">
+            <div class="field"><label>التقدير من (ج.م)</label><input class="input" name="estimate_min" inputmode="numeric" value="${ir.estimate_min || o.estimate_min || ''}"></div>
+            <div class="field"><label>التقدير لحد (ج.م)</label><input class="input" name="estimate_max" inputmode="numeric" value="${ir.estimate_max || o.estimate_max || ''}"></div>
+          </div>
+          <div class="field"><label>صور الساعة</label><input type="file" accept="image/*" multiple data-photo-input data-id="${o.id}" data-stage="intake">
+            ${o.photos.length ? `<div class="photo-grid" style="margin-top:8px">${o.photos.map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div>` : '<p class="tiny muted">لسه مفيش صور.</p>'}
+          </div>
+          <div class="field"><label>توقيع العميل</label>
+            <canvas data-sig width="640" height="220" style="width:100%;max-width:640px;height:180px;border:1px solid #d9d2c5;border-radius:12px;background:#fff;touch-action:none"></canvas>
+            <button class="btn sm soft" type="button" data-act="sig-clear" style="margin-top:6px">امسح التوقيع</button>
+          </div>
+          <button class="btn" type="submit">حفظ الإيصال</button>
+          <p class="tiny muted">الحفظ بيسجل إن الساعة اتستلمت، والطلب بيتحول لـ«تم استلام الساعة» لو كان «تم تأكيد الحجز».</p>
+        </form>`}
+      </div>`);
+  });
+
   route('/admin/listings', async () => {
     const g = adminGuard(); if (g) return g;
     const status = WC.S.adminListingStatus || 'pending';

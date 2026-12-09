@@ -280,3 +280,29 @@ CREATE TABLE IF NOT EXISTS report_parts (
 CREATE INDEX IF NOT EXISTS idx_payments_order ON order_payments(order_id);
 CREATE INDEX IF NOT EXISTS idx_resets_status ON password_resets(status);
 CREATE INDEX IF NOT EXISTS idx_report_parts ON report_parts(report_id);
+
+
+-- إيصال الاستلام: الاستمارة اللي بيملاها المندوب أو الاستقبال وقت استلام الساعة.
+CREATE TABLE IF NOT EXISTS intake_receipts (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id        INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+  token           TEXT NOT NULL UNIQUE,
+  receiver_name   TEXT,
+  customer_name   TEXT,
+  customer_phone  TEXT,
+  brand           TEXT,
+  model           TEXT,
+  serial_no       TEXT,
+  watch_type      TEXT,
+  service_name    TEXT,
+  accessories     TEXT,
+  condition_notes TEXT,
+  problem_notes   TEXT,
+  estimate_min    INTEGER,
+  estimate_max    INTEGER,
+  signature       TEXT,
+  created_by      INTEGER,
+  created_at      TEXT NOT NULL,
+  updated_by      INTEGER,
+  updated_at      TEXT NOT NULL
+);

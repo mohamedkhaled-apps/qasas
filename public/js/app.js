@@ -936,6 +936,12 @@
           ${(o.after_photos || []).length ? `<div class="tiny muted">بعد الإصلاح</div><div class="photo-grid">${o.after_photos.map((p) => `<img src="${esc(p)}" alt="" loading="lazy">`).join('')}</div>` : ''}
         </div>
 
+        ${o.intake ? `<div class="card stack">
+          <div class="row-between"><b class="small">إيصال الاستلام</b><span class="pill ok">محفوظ</span></div>
+          <p class="tiny muted">اتسجل ${dateFmt(o.intake.created_at)}${o.intake.receiver_name ? ` · المستلم ${esc(o.intake.receiver_name)}` : ''}</p>
+          <a class="btn soft" href="/r/intake/${esc(o.intake.token)}" target="_blank" rel="noopener">شوف الإيصال</a>
+        </div>` : ''}
+
         <div class="card stack">
           <b class="small">أوراق الطلب</b>
           <div class="btn-row" style="flex-wrap:wrap">
