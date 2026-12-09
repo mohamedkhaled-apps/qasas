@@ -845,10 +845,10 @@
         </div>
         ${q.note ? `<p class="small muted">${esc(q.note)}</p>` : ''}
         ${q.status === 'pending' && o.status === 'awaiting_approval' ? `
-          <div class="btn-row" style="margin-top:6px">
+          <div class="cta-dock"><div class="btn-row">
             <button class="btn ok" data-act="quote-accept" data-id="${o.id}">موافق، ابدأوا</button>
             <button class="btn danger" data-act="quote-reject" data-id="${o.id}">مش موافق</button>
-          </div>
+          </div></div>
           <p class="tiny muted center">لو مش موافق، الطلب بيتلغي ومش هتدفع حاجة.</p>` : ''}
       </div>` : '';
 
