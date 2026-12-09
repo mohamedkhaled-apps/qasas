@@ -4,7 +4,7 @@ require('./env');
 // and, only when SEED_DEMO is not "0", clearly-labelled demo content (is_demo = 1).
 const fs = require('fs');
 const path = require('path');
-const { all, get, run, tx, nowISO, setSetting, DEFAULT_SETTINGS } = require('./db');
+const { all, get, run, tx, nowISO, setSetting, DEFAULT_SETTINGS, syncLegacyPayments } = require('./db');
 const { hashPassword } = require('./auth');
 
 const args = process.argv.slice(2);
@@ -146,4 +146,6 @@ function seedDemo() {
 
 seedConfig();
 if (DEMO) seedDemo();
+// Demo orders are delivered with ledger rows from before payments existed.
+syncLegacyPayments();
   console.log('جاهز: حساب الإدارة 01000000001 · الفني 01000000002 — الباسورد هو الافتراضي الموثّق أو اللي محدد في ADMIN_PASSWORD / ADMIN_PASSWORD_HASH.');

@@ -1,7 +1,7 @@
 /* Qasas service worker: app shell cache + offline fallback. */
-const VERSION = 'qasas-v8';
+const VERSION = 'qasas-v9';
 const SHELL = [
-  '/', '/index.html', '/css/app.css?v=6', '/js/app.js?v=6', '/js/admin.js?v=6',
+  '/', '/index.html', '/css/app.css?v=9', '/js/app.js?v=9', '/js/admin.js?v=9',
   '/manifest.webmanifest', '/img/logo.svg', '/img/icon-192.png', '/img/icon-512.png',
   '/img/icon-maskable-512.png', '/img/apple-touch-icon.png',
   '/fonts/cairo-arabic.woff2', '/fonts/cairo-latin.woff2'

@@ -3,26 +3,29 @@
   'use strict';
   const WC = window.WC;
   if (!WC) return;
-  const { route, api, esc, money, dateFmt, icon, emptyState, statusPill, demoBadge, openSheet, closeSheet, toast } = WC;
+  const { route, api, esc, money, dateFmt, relTime, icon, emptyState, statusPill, demoBadge, openSheet, closeSheet, toast } = WC;
 
   const NAV = [
-    { to: '/admin', label: 'نظرة عامة', ico: 'grid', exact: true },
-    { to: '/admin/orders', label: 'الطلبات', ico: 'orders' },
-    { to: '/admin/listings', label: 'عروض البيع', ico: 'tag' },
-    { to: '/admin/shop', label: 'المتجر', ico: 'shop' },
-    { to: '/admin/customers', label: 'العملاء', ico: 'users' },
-    { to: '/admin/technicians', label: 'الفنيين', ico: 'wrench' },
-    { to: '/admin/parts', label: 'المخزون', ico: 'box' },
-    { to: '/admin/finance', label: 'المالية', ico: 'money' },
-    { to: '/admin/settings', label: 'الضمان والإعدادات', ico: 'settings' },
+    { to: '/admin', label: 'نظرة عامة', ico: 'grid', exact: true, roles: ['admin'] },
+    { to: '/admin/orders', label: 'الطلبات', ico: 'orders', roles: ['admin', 'receptionist'] },
+    { to: '/admin/customers', label: 'العملاء', ico: 'users', roles: ['admin', 'receptionist'] },
+    { to: '/admin/listings', label: 'عروض البيع', ico: 'tag', roles: ['admin'] },
+    { to: '/admin/shop', label: 'المتجر', ico: 'shop', roles: ['admin'] },
+    { to: '/admin/technicians', label: 'الفريق', ico: 'wrench', roles: ['admin'] },
+    { to: '/admin/parts', label: 'المخزون', ico: 'box', roles: ['admin'] },
+    { to: '/admin/finance', label: 'المالية', ico: 'money', roles: ['admin'] },
+    { to: '/admin/settings', label: 'الضمان والإعدادات', ico: 'settings', roles: ['admin'] },
   ];
+  const myRole = () => (WC.S.user && WC.S.user.role) || 'customer';
+  const isAdmin = () => myRole() === 'admin';
+  const navFor = () => NAV.filter((n) => n.roles.includes(myRole()));
 
   function adminShell(active, title, sub, body, right = '') {
     return `
       <div class="admin-shell">
         <aside class="admin-side">
           <div class="brand"><img src="/img/logo.svg" alt=""><div><b>Qasas</b><span>لوحة الإدارة</span></div></div>
-          ${NAV.map((n) => `<a href="#${n.to}" class="${active === n.to ? 'active' : ''}">${n.label}</a>`).join('')}
+          ${navFor().map((n) => `<a href="#${n.to}" class="${active === n.to ? 'active' : ''}">${n.label}</a>`).join('')}
           <a href="#/" style="margin-top:10px;color:rgba(255,255,255,.55)">← رجوع للتطبيق</a>
         </aside>
         <main class="admin-main">
@@ -30,10 +33,13 @@
             <img src="/img/logo.svg" alt="" style="width:30px;height:30px;border-radius:9px">
             <div class="grow"><h1>${esc(title)}</h1>${sub ? `<div class="tiny" style="color:rgba(255,255,255,.6)">${esc(sub)}</div>` : ''}</div>
             ${right}
+            <button class="icon-btn alert-btn" data-act="admin-alerts" aria-label="التنبيهات">
+              ${icon('bell', 18)}<span class="alert-badge" id="alert-badge" hidden>0</span>
+            </button>
             <a class="icon-btn" href="#/" aria-label="التطبيق">${icon('phone', 18)}</a>
           </div>
           <nav class="admin-tabs">
-            ${NAV.map((n) => `<a href="#${n.to}" class="${active === n.to ? 'active' : ''}">${n.label}</a>`).join('')}
+            ${navFor().map((n) => `<a href="#${n.to}" class="${active === n.to ? 'active' : ''}">${n.label}</a>`).join('')}
           </nav>
           <div class="admin-body">${body}</div>
         </main>
@@ -41,13 +47,58 @@
   }
   const guard = () => {
     if (!WC.S.user) return { redirect: '/login' };
-    if (WC.S.user.role !== 'admin') return { redirect: '/tech' };
+    if (WC.S.user.role === 'technician') return { redirect: '/tech' };
+    if (!['admin', 'receptionist'].includes(WC.S.user.role)) return { redirect: '/' };
     return null;
+  };
+  // Pages only the owner sees: money, pricing, stock, settings, team, shop.
+  const adminGuard = () => guard() || (isAdmin() ? null : { redirect: '/admin/orders' });
+
+  /* --------------------------------------------------------- new-order bell */
+  let alertTimer = null;
+  let lastUnread = null;
+  async function pollAlerts(quiet) {
+    try {
+      const r = await api('/api/admin/alerts');
+      const badge = document.getElementById('alert-badge');
+      if (badge) { badge.textContent = r.unread > 99 ? '99+' : String(r.unread); badge.hidden = !r.unread; }
+      if (!quiet && lastUnread !== null && r.unread > lastUnread) toast(`${r.unread} تنبيه جديد`, 'ok');
+      lastUnread = r.unread;
+    } catch { /* offline: the badge just stays as it was */ }
+  }
+  WC.afterRender = (path) => {
+    if (path.startsWith('/admin')) {
+      pollAlerts(true);
+      if (!alertTimer) alertTimer = setInterval(() => pollAlerts(false), 30000);
+    } else if (alertTimer) {
+      clearInterval(alertTimer); alertTimer = null; lastUnread = null;
+    }
+  };
+  WC.actions['admin-alerts'] = async () => {
+    const r = await api('/api/admin/alerts');
+    openSheet(`
+      <h3>تنبيهات الورشة</h3>
+      ${r.items.length ? `<div class="stack">${r.items.map((n) => `
+        <a class="card flat" href="${esc(n.link || '#/admin/orders')}" data-act="sheet-close" style="display:block">
+          <div class="row-between"><b class="small">${esc(n.title)}</b><span class="tiny muted">${relTime(n.created_at)}</span></div>
+          ${n.body ? `<div class="small muted">${esc(n.body)}</div>` : ''}
+        </a>`).join('')}</div>` : '<p class="small muted">مفيش تنبيهات جديدة.</p>'}
+      ${r.items.length ? `<button class="btn soft" data-act="admin-alerts-read">تحديد الكل كمقروء</button>` : ''}
+    `);
+  };
+  WC.actions['admin-alerts-read'] = async () => {
+    try {
+      await api('/api/admin/alerts/read', { method: 'POST' });
+      const badge = document.getElementById('alert-badge');
+      if (badge) badge.hidden = true;
+      lastUnread = 0;
+      closeSheet();
+    } catch (e) { toast(e.message, 'err'); }
   };
 
   /* ------------------------------------------------------------- overview */
   route('/admin', async () => {
-    const g = guard(); if (g) return g;
+    const g = adminGuard(); if (g) return g;
     const o = await api('/api/admin/overview');
     const f = o.finance;
     return adminShell('/admin', 'نظرة عامة', 'كل حاجة بتحصل في Qasas', `
@@ -55,15 +106,17 @@
         <div class="kpi navy"><div class="k">طلبات شغالة</div><div class="v">${o.orders.open}</div></div>
         <div class="kpi"><div class="k">في انتظار موافقة العميل</div><div class="v">${o.orders.awaiting_approval}</div></div>
         <div class="kpi"><div class="k">إجمالي الطلبات</div><div class="v">${o.orders.total}</div></div>
-        <div class="kpi gold"><div class="k">صافي الربح</div><div class="v">${money(f.profit)}</div></div>
+        <div class="kpi gold"><div class="k">الصافي من المحصّل</div><div class="v">${money(f.profit)}</div></div>
+        <div class="kpi"><div class="k">مستحق على العملاء</div><div class="v">${money(f.outstanding)}</div></div>
       </div>
 
       ${o.demo_rows.orders || o.demo_rows.shop ? `<div class="help-note demo">فيه ${o.demo_rows.orders} طلب و${o.demo_rows.shop} ساعة بعلامة «بيانات تجريبية» — دي أمثلة للعرض بس ومش محسوبة كطلبات حقيقية. امسحها من قاعدة البيانات لو هتبدأ شغل حقيقي.</div>` : ''}
 
       <div class="card">
         <div class="section-title" style="margin-bottom:10px"><h2 style="font-size:15px">المالية</h2><a class="link" href="#/admin/finance">التفاصيل</a></div>
-        <div class="quote-line"><span>إيرادات</span><b>${money(f.revenue)}</b></div>
+        <div class="quote-line"><span>محصّل</span><b>${money(f.revenue)}</b></div>
         <div class="quote-line"><span>مصروفات</span><b>${money(f.expense)}</b></div>
+        <div class="quote-line"><span>لسه عند العملاء</span><b style="color:var(--danger)">${money(f.outstanding)}</b></div>
         <div class="quote-line"><span>أجرة إصلاح</span><b>${money(f.labor)}</b></div>
         <div class="quote-line"><span>هامش قطع الغيار</span><b>${money(f.parts_margin)}</b></div>
         <div class="quote-line"><span>رسوم استلام/تسليم</span><b>${money(f.fees)}</b></div>
@@ -123,6 +176,9 @@
     const [{ order: o }, { technicians }] = await Promise.all([api(`/api/orders/${m.id}`), api('/api/admin/technicians')]);
     const st = WC.S.catalog.serviceTypes.find((s) => s.id === o.service_type_id) || {};
     const q = o.quote || {};
+    const reportParts = (o.report && o.report.parts) || [];
+    const rpSale = reportParts.reduce((a, rp) => a + rp.qty * rp.unit_sale, 0);
+    const rpCost = reportParts.reduce((a, rp) => a + rp.qty * rp.unit_cost, 0);
     const mid = Math.round(((o.estimate_min || 0) + (o.estimate_max || 0)) / 2);
     return adminShell('/admin/orders', `طلب ${o.order_no}`, `${o.brand} · ${o.service}`, `
       <div class="detail-grid">
@@ -142,6 +198,62 @@
         <div class="quote-line"><span>التقدير المبدئي</span><span>${WC.moneyRange(o.estimate_min, o.estimate_max)}</span></div>
         <p class="small muted">${esc(o.description || '')}</p>
         ${o.photos.length ? `<div class="photo-grid">${o.photos.map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div>` : ''}
+      </div>
+
+      <div class="card stack">
+        <b class="small">طباعة</b>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <a class="btn sm soft" href="/print/receipt/${o.id}" target="_blank" rel="noopener">إيصال استلام</a>
+          ${o.quote ? `<a class="btn sm soft" href="/print/quote/${o.id}" target="_blank" rel="noopener">عرض السعر</a>` : ''}
+          ${o.warranty ? `<a class="btn sm soft" href="/print/warranty/${o.id}" target="_blank" rel="noopener">كارت الضمان</a>` : ''}
+        </div>
+        <p class="tiny muted">بتفتح صفحة نضيفة تطبعها أو تحفظها PDF من الموبايل.</p>
+      </div>
+
+      <div class="card stack">
+        <b class="small">الفلوس على الطلب</b>
+        <div class="quote-line"><span>الإجمالي</span><b>${money(o.total)}</b></div>
+        <div class="quote-line"><span>المدفوع</span><b style="color:var(--ok)">${money(o.paid)}</b></div>
+        <div class="quote-line"><span>المتبقي</span><b style="color:${o.outstanding ? 'var(--danger)' : 'var(--ok)'}">${money(o.outstanding)}</b></div>
+        ${(o.payments || []).length ? `<div class="stack" style="gap:4px;margin-top:6px">${o.payments.map((p) => `
+          <div class="row-between tiny muted">
+            <span>${p.kind === 'deposit' ? 'عربون' : p.kind === 'refund' ? 'استرداد' : 'دفعة'} ${money(p.amount)} · ${dateFmt(p.created_at)}</span>
+            ${isAdmin() ? `<button class="link" data-act="admin-pay-del" data-id="${o.id}" data-pid="${p.id}">حذف</button>` : ''}
+          </div>`).join('')}</div>` : '<p class="tiny muted">مفيش مدفوعات مسجلة.</p>'}
+        ${o.status !== 'cancelled' ? `
+        <form class="form-grid" data-form="admin-payment" data-id="${o.id}" style="margin-top:6px">
+          <div class="form-grid three">
+            <div class="field"><label>المبلغ</label><input class="input" name="amount" inputmode="numeric" required placeholder="0"></div>
+            <div class="field"><label>النوع</label><select class="select" name="kind"><option value="deposit">عربون</option><option value="payment" selected>دفعة</option><option value="refund">استرداد</option></select></div>
+            <div class="field"><label>الطريقة</label><select class="select" name="method"><option value="cash">كاش</option><option value="instapay">إنستاباي</option><option value="wallet">محفظة موبايل</option><option value="card">كارت</option><option value="other">تاني</option></select></div>
+          </div>
+          <div class="field"><label>ملاحظة</label><input class="input" name="note" placeholder="اختياري"></div>
+          <button class="btn" type="submit">تسجيل الدفعة</button>
+          ${o.outstanding ? `<button class="btn soft" type="button" data-act="admin-pay-rest" data-id="${o.id}" data-amount="${o.outstanding}">تحصيل المتبقي ${money(o.outstanding)}</button>` : ''}
+        </form>` : ''}
+        <p class="tiny muted">كل دفعة بتتسجل في المالية مربوطة بالطلب، والعميل بيوصله إشعار.</p>
+      </div>
+
+      <div class="card stack">
+        <b class="small">تفاصيل الاستلام</b>
+        <form class="form-grid" data-form="admin-intake" data-id="${o.id}">
+          <div class="field"><label>رقم السيريال</label><input class="input" name="serial_no" value="${esc(o.serial_no || '')}" placeholder="اختياري"></div>
+          <div class="row" style="gap:16px;flex-wrap:wrap">
+            <label class="check"><input type="checkbox" name="has_box" ${o.has_box ? 'checked' : ''}> معاه علبة</label>
+            <label class="check"><input type="checkbox" name="has_extra_strap" ${o.has_extra_strap ? 'checked' : ''}> معاه سوار إضافي</label>
+          </div>
+          <button class="btn sm" type="submit">حفظ تفاصيل الاستلام</button>
+        </form>
+        <div class="form-grid two">
+          <div class="field"><label>صور الاستلام (قبل)</label><input type="file" accept="image/*" multiple data-photo-input data-id="${o.id}" data-stage="intake"></div>
+          <div class="field"><label>صور بعد الإصلاح</label><input type="file" accept="image/*" multiple data-photo-input data-id="${o.id}" data-stage="after"></div>
+        </div>
+        <div class="photo-pairs">
+          <div><span class="tiny muted">قبل (${o.photos.length})</span>
+            ${o.photos.length ? `<div class="photo-grid">${o.photos.map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div>` : '<p class="tiny muted">مفيش صور.</p>'}</div>
+          <div><span class="tiny muted">بعد (${o.after_photos.length})</span>
+            ${o.after_photos.length ? `<div class="photo-grid">${o.after_photos.map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div>` : '<p class="tiny muted">مفيش صور.</p>'}</div>
+        </div>
       </div>
 
       <form class="card form-grid" data-form="admin-status" data-id="${o.id}">
@@ -169,8 +281,8 @@
         <b class="small">عرض السعر ${q.id ? `<span class="pill ${q.status === 'accepted' ? 'ok' : q.status === 'rejected' ? 'danger' : 'gold'}">${q.status === 'accepted' ? 'موافق' : q.status === 'rejected' ? 'مرفوض' : 'مُرسل'}</span>` : ''}</b>
         <div class="form-grid three">
           <div class="field"><label>أجرة الإصلاح</label><input class="input" name="labor_fee" inputmode="numeric" value="${q.labor_fee || mid}"></div>
-          <div class="field"><label>قطع الغيار (بيع)</label><input class="input" name="parts_sale" inputmode="numeric" value="${q.parts_sale || 0}"></div>
-          <div class="field"><label>تكلفة القطع (علينا)</label><input class="input" name="parts_cost" inputmode="numeric" value="${q.parts_cost || 0}"></div>
+          <div class="field"><label>قطع الغيار (بيع)</label><input class="input" name="parts_sale" inputmode="numeric" value="${q.parts_sale || rpSale || 0}"></div>
+          <div class="field"><label>تكلفة القطع (علينا)</label><input class="input" name="parts_cost" inputmode="numeric" value="${q.parts_cost || rpCost || 0}"></div>
           <div class="field"><label>استلام من البيت</label><input class="input" name="pickup_fee" inputmode="numeric" value="${q.pickup_fee ?? (o.pickup_method === 'home' ? WC.S.catalog.settings.pickup_fee : 0)}"></div>
           <div class="field"><label>تسليم</label><input class="input" name="delivery_fee" inputmode="numeric" value="${q.delivery_fee ?? (o.pickup_method === 'home' ? WC.S.catalog.settings.delivery_fee : 0)}"></div>
           <div class="field"><label>خصم</label><input class="input" name="discount" inputmode="numeric" value="${q.discount || 0}"></div>
@@ -185,6 +297,7 @@
         <div class="field"><label>التشخيص</label><textarea class="textarea" name="diagnosis" placeholder="العطل اللي اتحدد بعد الفحص">${esc((o.report || {}).diagnosis || '')}</textarea></div>
         <div class="field"><label>الشغل اللي اتعمل</label><textarea class="textarea" name="work_done" placeholder="الأجزاء اللي اتغيرت والخطوات">${esc((o.report || {}).work_done || '')}</textarea></div>
         <div class="field"><label>قطع مستخدمة</label><input class="input" name="parts_used" placeholder="بطارية SR626 × 1" value="${esc((o.report || {}).parts_used || '')}"></div>
+        ${reportParts.length ? `<div class="tiny muted">من المخزون: ${reportParts.map((rp) => `${esc(rp.name)} × ${rp.qty}`).join(' · ')}</div>` : ''}
         <button class="btn soft" type="submit">حفظ التقرير</button>
       </form>
 
@@ -245,6 +358,53 @@
       WC.render();
     } catch (e) { toast(e.message, 'err'); }
   };
+  WC.forms['admin-payment'] = async (form) => {
+    const d = Object.fromEntries(new FormData(form).entries());
+    try {
+      await api(`/api/admin/orders/${form.dataset.id}/payments`, { method: 'POST', body: d });
+      toast('تم تسجيل الدفعة', 'ok');
+      WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  WC.actions['admin-pay-rest'] = async (d) => {
+    try {
+      await api(`/api/admin/orders/${d.id}/payments`, { method: 'POST', body: { kind: 'payment', amount: d.amount, method: 'cash', note: 'تحصيل المتبقي' } });
+      toast('تم تسجيل التحصيل', 'ok');
+      WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  WC.actions['admin-pay-del'] = async (d) => {
+    if (!window.confirm('تحذف الدفعة دي؟ هتتشال من المالية كمان.')) return;
+    try {
+      await api(`/api/admin/orders/${d.id}/payments/${d.pid}`, { method: 'DELETE' });
+      toast('تم الحذف', 'ok');
+      WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  WC.forms['admin-intake'] = async (form) => {
+    const fd = new FormData(form);
+    try {
+      await api(`/api/admin/orders/${form.dataset.id}/intake`, { method: 'PATCH', body: {
+        serial_no: fd.get('serial_no'), has_box: !!fd.get('has_box'), has_extra_strap: !!fd.get('has_extra_strap'),
+      } });
+      toast('تم حفظ تفاصيل الاستلام', 'ok');
+      WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  // Photo inputs post as soon as a picture is picked.
+  document.addEventListener('change', async (e) => {
+    const input = e.target.closest('[data-photo-input]');
+    if (!input || !input.files || !input.files.length) return;
+    const fd = new FormData();
+    fd.append('stage', input.dataset.stage);
+    for (const f of input.files) fd.append('photos', f);
+    try {
+      await api(`/api/admin/orders/${input.dataset.id}/photos`, { method: 'POST', form: fd });
+      toast('تم رفع الصور', 'ok');
+      WC.render();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
   WC.forms['admin-warranty'] = async (form) => {
     const d = Object.fromEntries(new FormData(form).entries());
     try {
@@ -256,7 +416,7 @@
 
   /* ------------------------------------------------------------- listings */
   route('/admin/listings', async () => {
-    const g = guard(); if (g) return g;
+    const g = adminGuard(); if (g) return g;
     const status = WC.S.adminListingStatus || 'pending';
     const { listings } = await api(`/api/admin/listings?status=${status}`);
     return adminShell('/admin/listings', 'عروض البيع', `${listings.length} عرض`, `
@@ -299,7 +459,7 @@
 
   /* ----------------------------------------------------------------- shop */
   route('/admin/shop', async () => {
-    const g = guard(); if (g) return g;
+    const g = adminGuard(); if (g) return g;
     const { items } = await api('/api/admin/shop');
     return adminShell('/admin/shop', 'المتجر', `${items.length} ساعة`, `
       <form class="card form-grid" data-form="admin-shop-item">
@@ -354,60 +514,115 @@
   /* ------------------------------------------------------------ customers */
   route('/admin/customers', async () => {
     const g = guard(); if (g) return g;
-    const { customers } = await api('/api/admin/customers');
+    const q = WC.S.custQ || '';
+    const { customers, reset_requests } = await api(`/api/admin/customers?q=${encodeURIComponent(q)}`);
     return adminShell('/admin/customers', 'العملاء', `${customers.length} عميل`, `
+      ${reset_requests.length ? `<div class="card stack">
+        <b class="small">طلبات استرجاع باسورد</b>
+        ${reset_requests.map((r) => `<div class="row-between small">
+          <span>${esc(r.name)} · <a href="tel:${esc(r.user_phone)}" style="color:var(--gold-dark);font-weight:700">${esc(r.user_phone)}</a></span>
+          <button class="btn sm" data-act="admin-reset-pw" data-id="${r.user_id}" data-name="${esc(r.name)}">باسورد مؤقت</button>
+        </div>`).join('')}
+        <p class="tiny muted">كلّم العميل، اديله الباسورد المؤقت، وقوله يغيّره من حسابه.</p>
+      </div>` : ''}
+
+      <form class="card form-grid" data-form="admin-cust-search">
+        <div class="field"><label>بحث بالاسم أو الموبايل</label><input class="input" name="q" value="${esc(q)}" placeholder="مثال: 01012345678"></div>
+        <div class="row" style="gap:8px">
+          <button class="btn sm" type="submit">بحث</button>
+          ${q ? '<button class="btn sm soft" type="button" data-act="admin-cust-clear">مسح البحث</button>' : ''}
+        </div>
+      </form>
+
       <div class="card table-scroll">
         <table class="data-table">
-          <thead><tr><th>الاسم</th><th>الموبايل</th><th>طلبات</th><th>إجمالي المدفوع</th><th>عروض بيع</th><th>تاريخ التسجيل</th></tr></thead>
+          <thead><tr><th>الاسم</th><th>الموبايل</th><th>طلبات</th><th>إجمالي معتمد</th><th>مدفوع</th><th>متبقي</th><th></th></tr></thead>
           <tbody>
             ${customers.map((c) => `<tr>
               <td>${esc(c.name)}${c.is_demo ? ' <span class="pill demo">تجريبي</span>' : ''}</td>
               <td><a href="tel:${esc(c.phone)}" style="color:var(--gold-dark);font-weight:700">${esc(c.phone)}</a></td>
-              <td>${c.orders_count}</td><td>${money(c.spend)}</td><td>${c.listings_count}</td>
-              <td class="muted">${dateFmt(c.created_at)}</td>
+              <td>${c.orders_count}</td>
+              <td>${money(c.spend)}</td>
+              <td style="color:var(--ok)">${money(c.paid)}</td>
+              <td style="color:${Math.max(c.spend - c.paid, 0) ? 'var(--danger)' : 'inherit'}">${money(Math.max(c.spend - c.paid, 0))}</td>
+              <td><button class="btn sm soft" data-act="admin-reset-pw" data-id="${c.id}" data-name="${esc(c.name)}">باسورد مؤقت</button></td>
             </tr>`).join('')}
           </tbody>
         </table>
-        ${!customers.length ? '<p class="small muted">مفيش عملاء لسه.</p>' : ''}
+        ${!customers.length ? '<p class="small muted">مفيش نتايج.</p>' : ''}
       </div>
     `);
   });
+  WC.forms['admin-cust-search'] = (form) => {
+    WC.S.custQ = String(new FormData(form).get('q') || '').trim();
+    WC.render();
+  };
+  WC.actions['admin-cust-clear'] = () => { WC.S.custQ = ''; WC.render(); };
+  WC.actions['admin-reset-pw'] = async (d) => {
+    if (!window.confirm(`تعمل باسورد مؤقت لـ ${d.name}؟`)) return;
+    try {
+      const r = await api(`/api/admin/users/${d.id}/reset-password`, { method: 'POST', body: {} });
+      openSheet(`<h3>باسورد مؤقت لـ ${esc(d.name)}</h3>
+        <p class="small muted">اديله للعميل دلوقتي على التليفون. الباسورد مش هيتعرض تاني، والعميل يقدر يغيّره من حسابه.</p>
+        <div class="pw-box">${esc(r.password)}</div>
+        <button class="btn" data-act="sheet-close">تم</button>`);
+    } catch (e) { toast(e.message, 'err'); }
+  };
 
   /* ---------------------------------------------------------- technicians */
   route('/admin/technicians', async () => {
-    const g = guard(); if (g) return g;
-    const { technicians } = await api('/api/admin/technicians');
-    return adminShell('/admin/technicians', 'الفنيين', `${technicians.length} فني`, `
-      <form class="card form-grid" data-form="admin-technician">
-        <b class="small">إضافة فني</b>
+    const g = adminGuard(); if (g) return g;
+    const { staff } = await api('/api/admin/staff');
+    const roleAr = { technician: 'فني', receptionist: 'استقبال' };
+    return adminShell('/admin/technicians', 'الفريق', `${staff.length} موظف`, `
+      <form class="card form-grid" data-form="admin-staff">
+        <b class="small">إضافة موظف</b>
         <div class="form-grid three">
           <div class="field"><label>الاسم</label><input class="input" name="name" required></div>
           <div class="field"><label>الموبايل</label><input class="input" name="phone" inputmode="tel" required placeholder="01xxxxxxxxx"></div>
           <div class="field"><label>باسورد مؤقت</label><input class="input" name="password" type="text" required placeholder="6 حروف على الأقل"></div>
         </div>
-        <button class="btn" type="submit">إضافة الفني</button>
-        <p class="tiny muted">الفني بيدخل من نفس التطبيق ويشوف الطلبات المسندة له بس.</p>
+        <div class="field"><label>الوظيفة</label>
+          <select class="select" name="role">
+            <option value="technician">فني — يشوف الطلبات المسندة له ويسجل التقرير</option>
+            <option value="receptionist">استقبال — يشوف الطلبات والعملاء ويسجل المدفوعات والاستلام</option>
+          </select>
+        </div>
+        <button class="btn" type="submit">إضافة الموظف</button>
+        <p class="tiny muted">الاستقبال مش شايف المالية ولا الأسعار ولا الإعدادات. تسجيل التسليم بيتم من الإدارة.</p>
       </form>
       <div class="card table-scroll">
         <table class="data-table">
-          <thead><tr><th>الاسم</th><th>الموبايل</th><th>طلبات شغالة</th><th>إجمالي</th></tr></thead>
-          <tbody>${technicians.map((t) => `<tr><td>${esc(t.name)}</td><td>${esc(t.phone)}</td><td>${t.open_orders}</td><td>${t.total_orders}</td></tr>`).join('')}</tbody>
+          <thead><tr><th>الاسم</th><th>الموبايل</th><th>الوظيفة</th><th>طلبات شغالة</th><th>إجمالي</th><th></th></tr></thead>
+          <tbody>${staff.map((t) => `<tr>
+            <td>${esc(t.name)}${t.active ? '' : ' <span class="pill grey">موقوف</span>'}</td>
+            <td>${esc(t.phone)}</td><td>${esc(roleAr[t.role] || t.role)}</td>
+            <td>${t.open_orders}</td><td>${t.total_orders}</td>
+            <td><button class="btn sm soft" data-act="admin-staff-toggle" data-id="${t.id}" data-active="${t.active ? 0 : 1}">${t.active ? 'إيقاف' : 'تشغيل'}</button></td>
+          </tr>`).join('')}</tbody>
         </table>
+        ${!staff.length ? '<p class="small muted">مفيش موظفين غيرك لسه.</p>' : ''}
       </div>
     `);
   });
-  WC.forms['admin-technician'] = async (form) => {
+  WC.forms['admin-staff'] = async (form) => {
     const d = Object.fromEntries(new FormData(form).entries());
     try {
-      await api('/api/admin/technicians', { method: 'POST', body: d });
-      toast('تمت إضافة الفني', 'ok');
+      await api('/api/admin/staff', { method: 'POST', body: d });
+      toast('تمت إضافة الموظف', 'ok');
       WC.render();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  WC.actions['admin-staff-toggle'] = async (d) => {
+    try {
+      await api(`/api/admin/staff/${d.id}`, { method: 'PATCH', body: { active: d.active === '1' } });
+      toast('تم التحديث', 'ok'); WC.render();
     } catch (e) { toast(e.message, 'err'); }
   };
 
   /* ---------------------------------------------------------------- parts */
   route('/admin/parts', async () => {
-    const g = guard(); if (g) return g;
+    const g = adminGuard(); if (g) return g;
     const { parts } = await api('/api/admin/parts');
     return adminShell('/admin/parts', 'المخزون', `${parts.length} قطعة`, `
       <form class="card form-grid" data-form="admin-part">
@@ -461,19 +676,33 @@
 
   /* -------------------------------------------------------------- finance */
   route('/admin/finance', async () => {
-    const g = guard(); if (g) return g;
-    const [{ summary, ledger }, { requests }] = await Promise.all([api('/api/admin/ledger'), api('/api/admin/buy-requests')]);
+    const g = adminGuard(); if (g) return g;
+    const [{ summary, ledger }, { requests }, overview] = await Promise.all([
+      api('/api/admin/ledger'), api('/api/admin/buy-requests'), api('/api/admin/overview'),
+    ]);
     const catAr = {
       labor: 'أجرة إصلاح', repair: 'أجرة إصلاح', parts_sale: 'بيع قطع غيار', fees: 'استلام وتسليم',
       commission: 'عمولة بيع', parts_cost: 'تكلفة قطع', other_revenue: 'إيراد آخر', other_expense: 'مصروف آخر',
+      order_payment: 'تحصيل على طلب', refund: 'استرداد للعميل',
     };
     const catLabel = (c) => catAr[c] || c;
     return adminShell('/admin/finance', 'المالية', 'إيرادات ومصروفات وأرباح', `
       <div class="kpi-grid">
-        <div class="kpi"><div class="k">إيرادات</div><div class="v">${money(summary.revenue)}</div></div>
+        <div class="kpi"><div class="k">محصّل</div><div class="v">${money(summary.revenue)}</div></div>
         <div class="kpi"><div class="k">مصروفات</div><div class="v">${money(summary.expense)}</div></div>
-        <div class="kpi gold"><div class="k">صافي الربح</div><div class="v">${money(summary.profit)}</div></div>
-        <div class="kpi navy"><div class="k">عدد الحركات</div><div class="v">${ledger.length}</div></div>
+        <div class="kpi gold"><div class="k">الصافي من المحصّل</div><div class="v">${money(summary.profit)}</div></div>
+        <div class="kpi navy"><div class="k">مستحق على العملاء</div><div class="v">${money(overview.finance.outstanding)}</div></div>
+      </div>
+      <p class="tiny muted" style="margin:-4px 2px 10px">${overview.finance.unpaid_orders} طلب عليهم فلوس لسه. الإيراد بيتسجل وقت التحصيل، مش وقت التسليم.</p>
+
+      <div class="card stack">
+        <b class="small">تصدير للمحاسب</b>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <a class="btn sm soft" href="/api/admin/export/orders.csv">الطلبات</a>
+          <a class="btn sm soft" href="/api/admin/export/customers.csv">العملاء</a>
+          <a class="btn sm soft" href="/api/admin/export/ledger.csv">المالية</a>
+        </div>
+        <p class="tiny muted">ملفات CSV بتفتح في Excel بالعربي.</p>
       </div>
 
       <form class="card form-grid" data-form="admin-ledger">
@@ -540,7 +769,7 @@
 
   /* ------------------------------------------------------- settings + warranty */
   route('/admin/settings', async () => {
-    const g = guard(); if (g) return g;
+    const g = adminGuard(); if (g) return g;
     const [{ settings }, { serviceTypes }, { reviews }] = await Promise.all([
       api('/api/admin/settings'), api('/api/admin/service-types'), api('/api/admin/reviews'),
     ]);
@@ -651,7 +880,7 @@
 
   route('/tech/:id', async (m) => {
     if (!WC.S.user) return { redirect: '/login' };
-    const { order: o } = await api(`/api/orders/${m.id}`);
+    const [{ order: o }, { parts }] = await Promise.all([api(`/api/orders/${m.id}`), api('/api/parts')]);
     return `
       <div class="admin-shell">
         <main class="admin-main">
@@ -672,9 +901,28 @@
               <b class="small">تقرير الفحص</b>
               <div class="field"><label>التشخيص</label><textarea class="textarea" name="diagnosis">${esc((o.report || {}).diagnosis || '')}</textarea></div>
               <div class="field"><label>الشغل اللي اتعمل</label><textarea class="textarea" name="work_done">${esc((o.report || {}).work_done || '')}</textarea></div>
-              <div class="field"><label>قطع مستخدمة</label><input class="input" name="parts_used" value="${esc((o.report || {}).parts_used || '')}"></div>
+              <div class="field"><label>قطع غيار استخدمتها (بتتخصم من المخزون)</label>
+                <div class="stack" id="parts-rows">
+                  <div class="row parts-row" style="gap:8px">
+                    <select class="select" data-part-select>
+                      <option value="">اختار قطعة</option>
+                      ${parts.map((pt) => `<option value="${pt.id}">${esc(pt.name)} (${pt.qty} متاح)</option>`).join('')}
+                    </select>
+                    <input class="input" data-part-qty inputmode="numeric" value="1" style="max-width:90px" aria-label="الكمية">
+                  </div>
+                </div>
+                <button class="btn sm soft" type="button" data-act="tech-add-part">+ قطعة تانية</button>
+              </div>
+              <div class="field"><label>ملاحظة قطع (اختياري)</label><input class="input" name="parts_used" value="${esc((o.report || {}).parts_used || '')}"></div>
               <button class="btn" type="submit">حفظ التقرير</button>
+              <p class="tiny muted">حفظ التقرير بيخصم القطع من المخزون ويجهّز سعرها في عرض السعر.</p>
             </form>
+
+            <div class="card stack">
+              <b class="small">صور بعد الإصلاح</b>
+              <input type="file" accept="image/*" multiple data-photo-input data-id="${o.id}" data-stage="after">
+              ${(o.after_photos || []).length ? `<div class="photo-grid">${o.after_photos.map((p) => `<img src="${esc(p)}" alt="">`).join('')}</div>` : '<p class="tiny muted">ارفع صور الساعة بعد ما خلصت.</p>'}
+            </div>
             <div class="card stack">
               <b class="small">تحديث سريع</b>
               <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -690,10 +938,25 @@
   });
   WC.forms['tech-report'] = async (form) => {
     const d = Object.fromEntries(new FormData(form).entries());
+    const rows = [...form.querySelectorAll('.parts-row')];
+    const parts = rows.map((row) => ({
+      part_id: row.querySelector('[data-part-select]').value,
+      qty: Number(row.querySelector('[data-part-qty]').value || 0),
+    })).filter((x) => x.part_id && x.qty > 0);
     try {
-      await api(`/api/admin/orders/${form.dataset.id}/report`, { method: 'POST', body: d });
-      toast('تم حفظ التقرير', 'ok');
+      await api(`/api/admin/orders/${form.dataset.id}/report`, { method: 'POST', body: { ...d, parts } });
+      toast(parts.length ? 'تم حفظ التقرير وخصم القطع من المخزون' : 'تم حفظ التقرير', 'ok');
+      WC.render();
     } catch (e) { toast(e.message, 'err'); }
+  };
+  WC.actions['tech-add-part'] = (d, el) => {
+    const wrap = el.closest('.field').querySelector('#parts-rows');
+    const first = wrap.querySelector('.parts-row');
+    if (!first) return;
+    const clone = first.cloneNode(true);
+    clone.querySelector('[data-part-qty]').value = '1';
+    clone.querySelector('[data-part-select]').value = '';
+    wrap.appendChild(clone);
   };
   WC.actions['tech-status'] = (d) => {
     api(`/api/admin/orders/${d.id}`, { method: 'PATCH', body: { status: d.status } })

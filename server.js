@@ -12,6 +12,7 @@ const {
   settingsMap, setSetting,
 } = require('./src/db');
 const { hashPassword, verifyPassword, newToken } = require('./src/auth');
+const printDoc = require('./src/print');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -48,9 +49,30 @@ function notify(userId, title, body, kind = 'info', link = null) {
     [userId, title, body || null, kind, link, iso()]);
 }
 function logLedger(kind, category, amount, note, orderId = null, userId = null) {
-  if (!amount) return;
-  run('INSERT INTO ledger(kind, category, amount, note, order_id, created_by, created_at) VALUES(?,?,?,?,?,?,?)',
-    [kind, category, Math.round(amount), note || null, orderId, userId, iso()]);
+  if (!amount) return null;
+  return Number(run('INSERT INTO ledger(kind, category, amount, note, order_id, created_by, created_at) VALUES(?,?,?,?,?,?,?)',
+    [kind, category, Math.round(amount), note || null, orderId, userId, iso()]).lastInsertRowid);
+}
+// The shop team gets told about a new order; there is no SMS provider yet, so
+// this lands in the dashboard alert bell.
+function notifyRole(roles, title, body, kind = 'info', link = null) {
+  const list = Array.isArray(roles) ? roles : [roles];
+  const rows = all(`SELECT id FROM users WHERE active = 1 AND role IN (${list.map(() => '?').join(',')})`, list);
+  for (const r of rows) notify(r.id, title, body, kind, link);
+}
+
+/* ------------------------------------------------------------------ money */
+function orderPayments(orderId) {
+  return all(`SELECT p.*, u.name AS by_name FROM order_payments p
+              LEFT JOIN users u ON u.id = p.created_by
+              WHERE p.order_id = ? ORDER BY p.id`, [orderId]);
+}
+function orderBalance(orderId, quote) {
+  const payments = orderPayments(orderId);
+  const paid = payments.reduce((a, p) => a + (p.kind === 'refund' ? -p.amount : p.amount), 0);
+  const deposit = payments.filter((p) => p.kind === 'deposit').reduce((a, p) => a + p.amount, 0);
+  const total = quote && quote.status !== 'rejected' ? quote.total : 0;
+  return { total, paid, deposit, outstanding: Math.max(total - paid, 0), payments };
 }
 
 /* --------------------------------------------------------------- sessions */
@@ -133,8 +155,11 @@ function collectPhotos(files, res) {
 }
 
 /* ------------------------------------------------------------- serializers */
-function photoList(table, column, id) {
-  return all(`SELECT path FROM ${table} WHERE ${column} = ? ORDER BY id`, [id]).map(r => r.path);
+function photoList(table, column, id, stage) {
+  const rows = stage
+    ? all(`SELECT path FROM ${table} WHERE ${column} = ? AND stage = ? ORDER BY id`, [id, stage])
+    : all(`SELECT path FROM ${table} WHERE ${column} = ? ORDER BY id`, [id]);
+  return rows.map(r => r.path);
 }
 function quoteFor(orderId) {
   return get('SELECT * FROM quotes WHERE order_id = ? ORDER BY id DESC LIMIT 1', [orderId]);
@@ -150,20 +175,29 @@ function serializeOrder(o, { full = true } = {}) {
     customer_name: o.customer_name || null, customer_phone: o.customer_phone || null,
     technician_id: o.technician_id || null, technician_name: o.technician_name || null,
     photos: photoList('order_photos', 'order_id', o.id),
+    serial_no: o.serial_no || null, has_box: !!o.has_box, has_extra_strap: !!o.has_extra_strap,
   };
   if (!full) return base;
   const quote = quoteFor(o.id);
+  const report = get('SELECT * FROM technician_reports WHERE order_id = ? ORDER BY id DESC LIMIT 1', [o.id]);
   return {
     ...base,
     description: o.description, address_text: o.address_text, contact_phone: o.contact_phone,
     technician_id: o.technician_id, technician_name: o.technician_name || null, admin_note: o.admin_note,
+    photos: photoList('order_photos', 'order_id', o.id, 'intake'),
+    after_photos: photoList('order_photos', 'order_id', o.id, 'after'),
+    ...orderBalance(o.id, quote),
     quote: quote ? {
       id: quote.id, labor_fee: quote.labor_fee, parts_sale: quote.parts_sale, parts_cost: quote.parts_cost,
       pickup_fee: quote.pickup_fee, delivery_fee: quote.delivery_fee, discount: quote.discount,
       total: quote.total, note: quote.note, status: quote.status, created_at: quote.created_at, decided_at: quote.decided_at,
     } : null,
     warranty: get('SELECT * FROM warranties WHERE order_id = ? ORDER BY id DESC LIMIT 1', [o.id]) || null,
-    report: get('SELECT * FROM technician_reports WHERE order_id = ? ORDER BY id DESC LIMIT 1', [o.id]) || null,
+    report: report ? {
+      ...report,
+      parts: all(`SELECT rp.*, p.name FROM report_parts rp JOIN parts p ON p.id = rp.part_id
+                  WHERE rp.report_id = ? ORDER BY rp.id`, [report.id]),
+    } : null,
     events: all(`SELECT e.status, e.note, e.actor_role, e.created_at, u.name AS actor_name
                  FROM order_events e LEFT JOIN users u ON u.id = e.actor_id
                  WHERE e.order_id = ? ORDER BY e.id`, [o.id]),
@@ -235,6 +269,43 @@ app.patch('/api/me', requireAuth, (req, res) => {
   run("UPDATE users SET name = COALESCE(NULLIF(?,''), name), email = COALESCE(NULLIF(?,''), email) WHERE id = ?",
     [name, email, req.user.id]);
   res.json({ ok: true });
+});
+
+/* ------------------------------------------------------- password handling */
+// No SMS provider yet, so a forgotten password becomes a call-back request the
+// shop sees in the dashboard and clears with a temporary password.
+const forgotHits = new Map();
+app.post('/api/auth/forgot', (req, res) => {
+  const phone = str(req.body.phone, 20).replace(/\s|-/g, '');
+  const generic = { ok: true, message: 'لو الرقم ده مسجل عندنا، الورشة هتتواصل معاك وتديك باسورد مؤقت.' };
+  if (!/^01[0-9]{9}$/.test(phone)) return bad(res, 400, 'رقم الموبايل لازم يبقى 11 رقم ويبدأ بـ 01');
+  const nowMs = Date.now();
+  const rec = forgotHits.get(req.ip) || { count: 0, first: nowMs };
+  if (nowMs - rec.first > 60 * 60 * 1000) { rec.count = 0; rec.first = nowMs; }
+  rec.count += 1;
+  forgotHits.set(req.ip, rec);
+  if (rec.count > 5) return bad(res, 429, 'طلبات كتير، جرب بعد ساعة');
+  const user = get('SELECT id, name, phone FROM users WHERE phone = ? AND active = 1', [phone]);
+  if (user) {
+    const open = get("SELECT id FROM password_resets WHERE user_id = ? AND status = 'pending'", [user.id]);
+    if (!open) {
+      run("INSERT INTO password_resets(user_id, phone, status, created_at) VALUES(?,?,?,?)", [user.id, phone, 'pending', iso()]);
+      notifyRole(['admin', 'receptionist'], 'طلب استرجاع باسورد', `${user.name} · ${phone} · كلّم العميل وديله باسورد مؤقت`, 'password', '#/admin/customers');
+    }
+  }
+  res.json(generic);
+});
+
+app.post('/api/auth/change-password', requireAuth, (req, res) => {
+  const current = String(req.body.current_password || '');
+  const next = String(req.body.new_password || '');
+  const row = get('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
+  if (!row || !verifyPassword(current, row.password_hash)) return bad(res, 400, 'الباسورد الحالي غلط');
+  if (next.length < 6) return bad(res, 400, 'الباسورد الجديد لازم 6 حروف أو أرقام على الأقل');
+  run('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(next), req.user.id]);
+  // Keep this session, drop the others.
+  run('DELETE FROM sessions WHERE user_id = ? AND token <> ?', [req.user.id, req.sessionToken || '']);
+  res.json({ ok: true, message: 'تم تغيير الباسورد' });
 });
 
 app.get('/api/catalog', (req, res) => {
@@ -320,6 +391,7 @@ app.post('/api/orders', requireAuth, upload.array('photos', 4), (req, res) => {
     for (const p of photos) run('INSERT INTO order_photos(order_id, path, created_at) VALUES(?,?,?)', [id, p, iso()]);
     addEvent(id, 'requested', 'تم إنشاء الطلب من التطبيق', req.user);
     notify(req.user.id, 'طلبك وصلنا', `استلمنا طلب ${st.name_ar} لساعة ${brand}. هنأكد الحجز قريب.`, 'order', `#/orders/${id}`);
+    notifyRole(['admin', 'receptionist'], 'طلب جديد', `${st.name_ar} · ${brand} · ${req.user.name}`, 'new_order', `#/admin/orders/${id}`);
     return id;
   });
   res.status(201).json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [orderId])) });
@@ -327,7 +399,7 @@ app.post('/api/orders', requireAuth, upload.array('photos', 4), (req, res) => {
 
 app.get('/api/orders', requireAuth, (req, res) => {
   let rows;
-  if (req.user.role === 'admin') rows = all(`${ORDER_SELECT} ORDER BY o.id DESC`);
+  if (['admin', 'receptionist'].includes(req.user.role)) rows = all(`${ORDER_SELECT} ORDER BY o.id DESC`);
   else if (req.user.role === 'technician') rows = all(`${ORDER_SELECT} WHERE o.technician_id = ? ORDER BY o.id DESC`, [req.user.id]);
   else rows = all(`${ORDER_SELECT} WHERE o.user_id = ? ORDER BY o.id DESC`, [req.user.id]);
   res.json({ orders: rows.map(r => serializeOrder(r, { full: false })) });
@@ -524,6 +596,17 @@ app.get('/api/admin/overview', adminOnly, (req, res) => {
   const monthStart = new Date().toISOString().slice(0, 7);
   const monthRevenue = get("SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE kind='revenue' AND substr(created_at,1,7)=?", [monthStart]).s;
   const monthExpense = get("SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE kind='expense' AND substr(created_at,1,7)=?", [monthStart]).s;
+  // What customers still owe us across live orders.
+  const balances = all(`SELECT o.id,
+      (SELECT q.total FROM quotes q WHERE q.order_id = o.id AND q.status <> 'rejected' ORDER BY q.id DESC LIMIT 1) AS total,
+      (SELECT COALESCE(SUM(CASE WHEN p.kind = 'refund' THEN -p.amount ELSE p.amount END),0)
+         FROM order_payments p WHERE p.order_id = o.id) AS paid
+    FROM orders o WHERE o.status <> 'cancelled'`);
+  const openMoney = balances.reduce((acc, r) => {
+    const left = Math.max((r.total || 0) - (r.paid || 0), 0);
+    if (left > 0) { acc.outstanding += left; acc.unpaid_count += 1; }
+    return acc;
+  }, { outstanding: 0, unpaid_count: 0 });
   res.json({
     orders: {
       total: get('SELECT COUNT(*) AS c FROM orders').c,
@@ -551,6 +634,8 @@ app.get('/api/admin/overview', adminOnly, (req, res) => {
       profit: sum('revenue') - sum('expense'),
       labor: sum('revenue', 'labor'), parts_margin: sum('revenue', 'parts_sale') - sum('expense', 'parts_cost'),
       fees: sum('revenue', 'fees'), commission: sum('revenue', 'commission'),
+      collected: sum('revenue', 'order_payment'),
+      outstanding: openMoney.outstanding, unpaid_orders: openMoney.unpaid_count,
       month_revenue: monthRevenue, month_expense: monthExpense,
     },
     demo_rows: {
@@ -560,7 +645,7 @@ app.get('/api/admin/overview', adminOnly, (req, res) => {
   });
 });
 
-app.get('/api/admin/orders', adminOnly, (req, res) => {
+app.get('/api/admin/orders', requireRole('admin', 'receptionist'), (req, res) => {
   const status = str(req.query.status, 30);
   const q = str(req.query.q, 60);
   const clauses = [];
@@ -572,13 +657,15 @@ app.get('/api/admin/orders', adminOnly, (req, res) => {
   res.json({ orders: rows.map(r => serializeOrder(r)) });
 });
 
-app.patch('/api/admin/orders/:id', adminOnly, (req, res) => {
+app.patch('/api/admin/orders/:id', requireRole('admin', 'receptionist'), (req, res) => {
   const row = get(`${ORDER_SELECT} WHERE o.id = ?`, [int(req.params.id)]);
   if (!row) return bad(res, 404, 'الطلب مش موجود');
   const status = str(req.body.status, 30) || row.status;
   const note = str(req.body.note, 300);
   if (status !== row.status && ![...STATUS_CODES, 'cancelled'].includes(status))
     return bad(res, 400, 'حالة غير معروفة');
+  if (status === 'delivered' && req.user.role !== 'admin')
+    return bad(res, 403, 'تسجيل التسليم بيتعمل من الإدارة');
   if (status === 'awaiting_approval') {
     const q = quoteFor(row.id);
     if (!q || q.status !== 'pending') return bad(res, 409, 'لازم تبعت عرض سعر الأول قبل مرحلة انتظار الموافقة');
@@ -601,14 +688,11 @@ app.patch('/api/admin/orders/:id', adminOnly, (req, res) => {
       const s = STATUSES.find(x => x.code === status);
       notify(row.user_id, s ? s.ar : STATUS_AR[status], s ? s.hint : null, 'order', `#/orders/${row.id}`);
     }
-    if (status === 'delivered' && !get('SELECT 1 FROM ledger WHERE order_id = ?', [row.id])) {
+    if (status === 'delivered' && !get("SELECT 1 FROM ledger WHERE order_id = ? AND kind = 'expense' AND category = 'parts_cost'", [row.id])) {
+      // Revenue is booked when money is actually collected (order payments).
+      // Delivery only books the cost of the parts that went into the watch.
       const q = quoteFor(row.id);
-      if (q) {
-        logLedger('revenue', 'labor', q.labor_fee, `أجرة إصلاح ${row.order_no}`, row.id, req.user.id);
-        logLedger('revenue', 'parts_sale', q.parts_sale, `قطع غيار ${row.order_no}`, row.id, req.user.id);
-        logLedger('revenue', 'fees', q.pickup_fee + q.delivery_fee, `استلام وتسليم ${row.order_no}`, row.id, req.user.id);
-        logLedger('expense', 'parts_cost', q.parts_cost, `تكلفة قطع ${row.order_no}`, row.id, req.user.id);
-      }
+      if (q && q.parts_cost) logLedger('expense', 'parts_cost', q.parts_cost, `تكلفة قطع ${row.order_no}`, row.id, req.user.id);
     }
   });
   res.json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id])) });
@@ -638,7 +722,7 @@ app.post('/api/admin/orders/:id/quote', adminOnly, (req, res) => {
   res.status(201).json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id])), quote_id: id });
 });
 
-app.post('/api/admin/orders/:id/warranty', adminOnly, (req, res) => {
+app.post('/api/admin/orders/:id/warranty', requireRole('admin', 'receptionist'), (req, res) => {
   const row = get(`${ORDER_SELECT} WHERE o.id = ?`, [int(req.params.id)]);
   if (!row) return bad(res, 404, 'الطلب مش موجود');
   const st = get('SELECT * FROM service_types WHERE id = ?', [row.service_type_id]);
@@ -663,24 +747,63 @@ app.post('/api/admin/orders/:id/report', requireRole('admin', 'technician'), (re
   const diagnosis = str(req.body.diagnosis, 800);
   const work = str(req.body.work_done, 800);
   if (diagnosis.length < 5) return bad(res, 400, 'اكتب تشخيص الفني');
-  const id = Number(run('INSERT INTO technician_reports(order_id, technician_id, diagnosis, work_done, parts_used, created_at) VALUES(?,?,?,?,?,?)',
-    [row.id, req.user.id, diagnosis, work, str(req.body.parts_used, 400), iso()]).lastInsertRowid);
-  addEvent(row.id, row.status, 'تم إضافة تقرير فني', req.user);
-  res.status(201).json({ report: get('SELECT * FROM technician_reports WHERE id = ?', [id]) });
+
+  // Parts consumed: [{part_id, qty}] from the technician form.
+  let raw = req.body.parts;
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = []; } }
+  const used = [];
+  for (const p of Array.isArray(raw) ? raw : []) {
+    const part = get('SELECT * FROM parts WHERE id = ?', [int(p.part_id)]);
+    const qty = int(p.qty);
+    if (!part || qty <= 0) continue;
+    used.push({ part, qty });
+  }
+
+  const out = tx(() => {
+    const partsText = [str(req.body.parts_used, 400), used.map((u) => `${u.part.name} × ${u.qty}`).join(' · ')]
+      .filter(Boolean).join(' · ') || null;
+    const id = Number(run('INSERT INTO technician_reports(order_id, technician_id, diagnosis, work_done, parts_used, created_at) VALUES(?,?,?,?,?,?)',
+      [row.id, req.user.id, diagnosis, work, partsText, iso()]).lastInsertRowid);
+    const low = [];
+    for (const { part, qty } of used) {
+      run('INSERT INTO report_parts(report_id, part_id, qty, unit_cost, unit_sale, created_at) VALUES(?,?,?,?,?,?)',
+        [id, part.id, qty, part.cost_price, part.sale_price, iso()]);
+      run('UPDATE parts SET qty = MAX(qty - ?, 0) WHERE id = ?', [qty, part.id]);
+      const after = get('SELECT qty, low_stock_at FROM parts WHERE id = ?', [part.id]);
+      if (after && after.qty <= after.low_stock_at) low.push(`${part.name} (${after.qty})`);
+    }
+    addEvent(row.id, row.status, used.length ? `تقرير فني · خصم ${used.length} قطعة من المخزون` : 'تم إضافة تقرير فني', req.user);
+    if (low.length) notifyRole(['admin'], 'قطع غيار قربت تخلص', low.join(' · '), 'stock', '#/admin/parts');
+    return { id, used };
+  });
+
+  const report = get('SELECT * FROM technician_reports WHERE id = ?', [out.id]);
+  report.parts = all(`SELECT rp.*, p.name FROM report_parts rp JOIN parts p ON p.id = rp.part_id
+                      WHERE rp.report_id = ? ORDER BY rp.id`, [out.id]);
+  res.status(201).json({ report });
 });
 
-app.get('/api/admin/customers', adminOnly, (req, res) => {
+app.get('/api/admin/customers', requireRole('admin', 'receptionist'), (req, res) => {
+  const q = str(req.query.q, 60);
+  const where = q ? ' AND (u.name LIKE ? OR u.phone LIKE ? OR u.email LIKE ?)' : '';
+  const params = q ? [`%${q}%`, `%${q}%`, `%${q}%`] : [];
   res.json({
     customers: all(`SELECT u.id, u.name, u.phone, u.email, u.is_demo, u.created_at,
         (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_count,
         (SELECT COALESCE(SUM(q.total),0) FROM quotes q JOIN orders o ON o.id = q.order_id
           WHERE o.user_id = u.id AND q.status = 'accepted') AS spend,
-        (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id) AS listings_count
-      FROM users u WHERE u.role = 'customer' ORDER BY u.id DESC`),
+        (SELECT COALESCE(SUM(CASE WHEN p.kind = 'refund' THEN -p.amount ELSE p.amount END),0)
+          FROM order_payments p JOIN orders o ON o.id = p.order_id WHERE o.user_id = u.id) AS paid,
+        (SELECT COUNT(*) FROM listings l WHERE l.user_id = u.id) AS listings_count,
+        (SELECT COUNT(*) FROM password_resets r WHERE r.user_id = u.id AND r.status = 'pending') AS reset_requests
+      FROM users u WHERE u.role = 'customer'${where} ORDER BY u.id DESC`, params),
+    reset_requests: all(`SELECT r.*, u.name, u.phone AS user_phone FROM password_resets r
+                         JOIN users u ON u.id = r.user_id
+                         WHERE r.status = 'pending' ORDER BY r.id DESC`),
   });
 });
 
-app.get('/api/admin/technicians', adminOnly, (req, res) => {
+app.get('/api/admin/technicians', requireRole('admin', 'receptionist'), (req, res) => {
   res.json({
     technicians: all(`SELECT u.id, u.name, u.phone, u.active, u.created_at,
         (SELECT COUNT(*) FROM orders o WHERE o.technician_id = u.id AND o.status NOT IN ('delivered','cancelled')) AS open_orders,
@@ -856,6 +979,216 @@ app.patch('/api/admin/reviews/:id', adminOnly, (req, res) => {
   if (!['published', 'hidden'].includes(status)) return bad(res, 400, 'حالة غير معروفة');
   run('UPDATE reviews SET status = ? WHERE id = ?', [status, int(req.params.id)]);
   res.json({ ok: true });
+});
+
+/* ---------------------------------------------- money on the order, intake */
+const staffOnly = requireRole('admin', 'receptionist');
+
+app.post('/api/admin/orders/:id/payments', staffOnly, (req, res) => {
+  const row = get(`${ORDER_SELECT} WHERE o.id = ?`, [int(req.params.id)]);
+  if (!row) return bad(res, 404, 'الطلب مش موجود');
+  const kind = str(req.body.kind, 12) || 'payment';
+  if (!['deposit', 'payment', 'refund'].includes(kind)) return bad(res, 400, 'نوع الدفعة غير معروف');
+  const amount = num(req.body.amount);
+  if (amount <= 0) return bad(res, 400, 'اكتب مبلغ صحيح');
+  const method = str(req.body.method, 20) || 'cash';
+  const before = orderBalance(row.id, quoteFor(row.id));
+  if (kind === 'refund') {
+    if (amount > before.paid) return bad(res, 400, `المدفوع على الطلب ${before.paid} ج.م بس`);
+  } else if (before.total && before.paid + amount > before.total) {
+    return bad(res, 400, `المتبقي على الطلب ${before.outstanding} ج.م`);
+  }
+  tx(() => {
+    const label = kind === 'deposit' ? 'عربون' : kind === 'refund' ? 'استرداد' : 'دفعة';
+    const ledgerId = logLedger(kind === 'refund' ? 'expense' : 'revenue', kind === 'refund' ? 'refund' : 'order_payment',
+      amount, `${label} — ${row.order_no}`, row.id, req.user.id);
+    run(`INSERT INTO order_payments(order_id, kind, method, amount, note, ledger_id, created_by, created_at)
+         VALUES(?,?,?,?,?,?,?,?)`,
+      [row.id, kind, method, amount, str(req.body.note, 200) || null, ledgerId, req.user.id, iso()]);
+    addEvent(row.id, row.status, `${label} ${amount} ج.م`, req.user);
+    if (kind !== 'refund') notify(row.user_id, `تم تسجيل ${label}`, `${amount} ج.م على طلب ${row.order_no}.`, 'money', `#/orders/${row.id}`);
+  });
+  res.status(201).json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id])) });
+});
+
+app.delete('/api/admin/orders/:id/payments/:pid', adminOnly, (req, res) => {
+  const pay = get('SELECT * FROM order_payments WHERE id = ? AND order_id = ?', [int(req.params.pid), int(req.params.id)]);
+  if (!pay) return bad(res, 404, 'الدفعة مش موجودة');
+  tx(() => {
+    if (pay.ledger_id) run('DELETE FROM ledger WHERE id = ?', [pay.ledger_id]);
+    run('DELETE FROM order_payments WHERE id = ?', [pay.id]);
+    addEvent(pay.order_id, 'payment_removed', `تم حذف دفعة ${pay.amount} ج.م`, req.user);
+  });
+  res.json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [pay.order_id])) });
+});
+
+app.patch('/api/admin/orders/:id/intake', requireRole('admin', 'receptionist', 'technician'), (req, res) => {
+  const row = loadOrderFor(req, res);
+  if (!row) return;
+  const b = req.body || {};
+  run(`UPDATE orders SET serial_no = ?, has_box = ?, has_extra_strap = ?, received_by = COALESCE(received_by, ?), updated_at = ?
+       WHERE id = ?`,
+    [str(b.serial_no, 60) || null,
+     b.has_box === undefined ? row.has_box : (b.has_box ? 1 : 0),
+     b.has_extra_strap === undefined ? row.has_extra_strap : (b.has_extra_strap ? 1 : 0),
+     req.user.id, iso(), row.id]);
+  res.json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id])) });
+});
+
+app.post('/api/admin/orders/:id/photos', requireRole('admin', 'receptionist', 'technician'), upload.array('photos', 5), (req, res) => {
+  const row = loadOrderFor(req, res);
+  if (!row) return;
+  const photos = collectPhotos(req.files, res);
+  if (photos === null) return;
+  if (!photos.length) return bad(res, 400, 'اختار صور الأول');
+  const stage = str(req.body.stage, 12) === 'after' ? 'after' : 'intake';
+  tx(() => {
+    for (const p of photos) run('INSERT INTO order_photos(order_id, path, stage, created_at) VALUES(?,?,?,?)', [row.id, p, stage, iso()]);
+    addEvent(row.id, row.status, stage === 'after' ? `تم إضافة ${photos.length} صورة بعد الإصلاح` : `تم إضافة ${photos.length} صورة استلام`, req.user);
+  });
+  res.status(201).json({ order: serializeOrder(get(`${ORDER_SELECT} WHERE o.id = ?`, [row.id])) });
+});
+
+/* ---------------------------------------------------------- shop alerts */
+app.get('/api/admin/alerts', staffOnly, (req, res) => {
+  res.json({
+    unread: get('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL', [req.user.id]).c,
+    items: all('SELECT id, title, body, kind, link, created_at FROM notifications WHERE user_id = ? AND read_at IS NULL ORDER BY id DESC LIMIT 20', [req.user.id]),
+  });
+});
+app.post('/api/admin/alerts/read', staffOnly, (req, res) => {
+  run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL', [iso(), req.user.id]);
+  res.json({ ok: true, unread: 0 });
+});
+
+/* -------------------------------------------------------- password resets */
+function tempPassword() {
+  const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(8);
+  return Array.from(bytes).map((b) => abc[b % abc.length]).join('');
+}
+
+app.post('/api/admin/users/:id/reset-password', staffOnly, (req, res) => {
+  const user = get('SELECT id, name, phone, role FROM users WHERE id = ?', [int(req.params.id)]);
+  if (!user) return bad(res, 404, 'المستخدم مش موجود');
+  if (user.role === 'admin' && req.user.role !== 'admin') return bad(res, 403, 'باسورد الإدارة بيتغير من الإدارة');
+  let password = String(req.body.password || '');
+  if (password && password.length < 6) return bad(res, 400, 'الباسورد لازم 6 حروف أو أرقام على الأقل');
+  const generated = !password;
+  if (generated) password = tempPassword();
+  tx(() => {
+    run('UPDATE users SET password_hash = ? WHERE id = ?', [hashPassword(password), user.id]);
+    run('DELETE FROM sessions WHERE user_id = ?', [user.id]);
+    run("UPDATE password_resets SET status = 'done', handled_by = ?, handled_at = ? WHERE user_id = ? AND status = 'pending'",
+      [req.user.id, iso(), user.id]);
+    notify(user.id, 'تم تغيير باسورد حسابك', 'الورشة عملتلك باسورد مؤقت. سجل دخول بيه وغيّره من حسابك.', 'password', '#/account');
+  });
+  res.json({ ok: true, generated, password: generated ? password : null, user: { id: user.id, name: user.name, phone: user.phone } });
+});
+
+/* ------------------------------------------------------------------ staff */
+app.get('/api/admin/staff', adminOnly, (req, res) => {
+  res.json({
+    staff: all(`SELECT u.id, u.name, u.phone, u.role, u.active, u.created_at,
+        (SELECT COUNT(*) FROM orders o WHERE o.technician_id = u.id AND o.status NOT IN ('delivered','cancelled')) AS open_orders,
+        (SELECT COUNT(*) FROM orders o WHERE o.technician_id = u.id) AS total_orders
+      FROM users u WHERE u.role IN ('technician','receptionist') ORDER BY u.role, u.id`),
+  });
+});
+app.post('/api/admin/staff', adminOnly, (req, res) => {
+  const name = str(req.body.name, 80);
+  const phone = str(req.body.phone, 20).replace(/\s|-/g, '');
+  const password = String(req.body.password || '');
+  const role = str(req.body.role, 20) || 'technician';
+  if (!['technician', 'receptionist'].includes(role)) return bad(res, 400, 'الوظيفة لازم فني أو استقبال');
+  if (name.length < 3) return bad(res, 400, 'اكتب الاسم');
+  if (!/^01[0-9]{9}$/.test(phone)) return bad(res, 400, 'رقم الموبايل لازم 11 رقم');
+  if (password.length < 6) return bad(res, 400, 'الباسورد لازم 6 حروف على الأقل');
+  if (get('SELECT 1 FROM users WHERE phone = ?', [phone])) return bad(res, 409, 'الرقم مسجل قبل كده');
+  const id = Number(run('INSERT INTO users(phone, name, password_hash, role, created_at) VALUES(?,?,?,?,?)',
+    [phone, name, hashPassword(password), role, iso()]).lastInsertRowid);
+  res.status(201).json({ staff: { id, name, phone, role, active: 1 } });
+});
+app.patch('/api/admin/staff/:id', adminOnly, (req, res) => {
+  const user = get("SELECT * FROM users WHERE id = ? AND role IN ('technician','receptionist')", [int(req.params.id)]);
+  if (!user) return bad(res, 404, 'الموظف مش موجود');
+  if (req.body.active !== undefined) run('UPDATE users SET active = ? WHERE id = ?', [req.body.active ? 1 : 0, user.id]);
+  res.json({ ok: true });
+});
+
+/* ------------------------------------------------------- parts for staff */
+app.get('/api/parts', requireRole('admin', 'receptionist', 'technician'), (req, res) => {
+  res.json({ parts: all('SELECT id, name, sku, qty, sale_price FROM parts ORDER BY name') });
+});
+
+/* ---------------------------------------------------------------- export */
+function sendCsv(res, filename, header, rows) {
+  const cell = (v) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const body = '\ufeff' + [header, ...rows].map((r) => r.map(cell).join(',')).join('\r\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(body);
+}
+const stamp = () => new Date().toISOString().slice(0, 10);
+
+app.get('/api/admin/export/orders.csv', adminOnly, (req, res) => {
+  const rows = all(`${ORDER_SELECT} ORDER BY o.id DESC`).map((o) => {
+    const q = quoteFor(o.id);
+    const m = orderBalance(o.id, q);
+    return [o.order_no, o.created_at.slice(0, 10), STATUS_AR[o.status] || o.status, o.customer_name, o.customer_phone,
+      o.service_name, o.brand, o.model || '', o.serial_no || '', m.total, m.paid, m.outstanding,
+      o.technician_name || '', o.updated_at.slice(0, 10)];
+  });
+  sendCsv(res, `qasas-orders-${stamp()}.csv`,
+    ['رقم الطلب', 'التاريخ', 'الحالة', 'العميل', 'الموبايل', 'الخدمة', 'الماركة', 'الموديل', 'السيريال', 'الإجمالي', 'المدفوع', 'المتبقي', 'الفني', 'آخر تحديث'],
+    rows);
+});
+
+app.get('/api/admin/export/customers.csv', adminOnly, (req, res) => {
+  const rows = all(`SELECT u.id, u.name, u.phone, u.email, u.created_at,
+      (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_count,
+      (SELECT COALESCE(SUM(q.total),0) FROM quotes q JOIN orders o ON o.id = q.order_id
+        WHERE o.user_id = u.id AND q.status = 'accepted') AS spend,
+      (SELECT COALESCE(SUM(CASE WHEN p.kind = 'refund' THEN -p.amount ELSE p.amount END),0)
+        FROM order_payments p JOIN orders o ON o.id = p.order_id WHERE o.user_id = u.id) AS paid
+    FROM users u WHERE u.role = 'customer' ORDER BY u.id`)
+    .map((u) => [u.id, u.name, u.phone, u.email || '', u.created_at.slice(0, 10), u.orders_count, u.spend, u.paid,
+      Math.max(u.spend - u.paid, 0)]);
+  sendCsv(res, `qasas-customers-${stamp()}.csv`,
+    ['الكود', 'الاسم', 'الموبايل', 'الإيميل', 'تاريخ التسجيل', 'عدد الطلبات', 'إجمالي المعتمد', 'المدفوع', 'المتبقي'], rows);
+});
+
+app.get('/api/admin/export/ledger.csv', adminOnly, (req, res) => {
+  const rows = all(`SELECT l.*, o.order_no FROM ledger l LEFT JOIN orders o ON o.id = l.order_id ORDER BY l.id`)
+    .map((l) => [l.created_at.slice(0, 10), l.kind === 'revenue' ? 'إيراد' : 'مصروف', l.category, l.amount, l.note || '', l.order_no || '']);
+  sendCsv(res, `qasas-ledger-${stamp()}.csv`, ['التاريخ', 'النوع', 'التصنيف', 'المبلغ', 'البيان', 'الطلب'], rows);
+});
+
+/* ------------------------------------------------------------ printable */
+app.get('/print/:kind/:id', (req, res) => {
+  const kind = String(req.params.kind);
+  if (!printDoc.KINDS[kind]) return bad(res, 404, 'مستند غير معروف');
+  if (!req.user) return res.redirect('/#/login');
+  const row = get(`${ORDER_SELECT} WHERE o.id = ?`, [int(req.params.id)]);
+  if (!row) return bad(res, 404, 'الطلب مش موجود');
+  if (req.user.role === 'customer' && row.user_id !== req.user.id) return bad(res, 403, 'الطلب ده مش بتاعك');
+  if (req.user.role === 'technician' && row.technician_id !== req.user.id) return bad(res, 403, 'الطلب ده مش مسند ليك');
+  const quote = quoteFor(row.id);
+  const warranty = get('SELECT * FROM warranties WHERE order_id = ? ORDER BY id DESC LIMIT 1', [row.id]);
+  if (kind === 'quote' && !quote) return bad(res, 404, 'مفيش عرض سعر على الطلب ده');
+  if (kind === 'warranty' && !warranty) return bad(res, 404, 'مفيش ضمان على الطلب ده');
+  const html = printDoc.render(kind, {
+    order: serializeOrder(row),
+    quote, warranty,
+    money: orderBalance(row.id, quote),
+    settings: settingsMap(),
+    service: get('SELECT * FROM service_types WHERE id = ?', [row.service_type_id]),
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.type('html').send(html);
 });
 
 /* ------------------------------------------------------------ static + spa */

@@ -458,6 +458,7 @@
           <div class="field"><label>رقم الموبايل</label><input class="input" name="phone" inputmode="tel" placeholder="01xxxxxxxxx" autocomplete="tel" required></div>
           <div class="field"><label>الباسورد</label><input class="input" name="password" type="password" placeholder="6 حروف على الأقل" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required></div>
           <button class="btn gold" type="submit">${mode === 'login' ? 'دخول' : 'إنشاء الحساب'}</button>
+          ${mode === 'login' ? '<button type="button" class="link center" data-act="forgot-pw" style="align-self:center">نسيت الباسورد؟</button>' : ''}
           <p class="small center muted">
             ${mode === 'login' ? 'معندكش حساب؟ <a href="#/register" class="gold bold">سجل من هنا</a>' : 'عندك حساب؟ <a href="#/login" class="gold bold">ادخل</a>'}
           </p>
@@ -466,6 +467,24 @@
         <p class="tiny muted center" style="margin-top:14px">للمتابعة من غير حساب: <a href="#/estimate" class="gold bold">احسب تكلفة الصيانة</a></p>
       </div>
     </div>`;
+
+  WC.actions['forgot-pw'] = () => {
+    openSheet(`
+      <h3>نسيت الباسورد</h3>
+      <p class="small muted">اكتب رقم موبايلك، والورشة هتكلمك وتديك باسورد مؤقت تغيّره بعد ما تدخل.</p>
+      <form class="stack" data-form="forgot">
+        <div class="field"><label>رقم الموبايل</label><input class="input" name="phone" inputmode="tel" placeholder="01xxxxxxxxx" required></div>
+        <button class="btn gold" type="submit">أرسل الطلب</button>
+      </form>`);
+  };
+  WC.forms['forgot'] = async (form) => {
+    const d = new FormData(form);
+    try {
+      const r = await api('/api/auth/forgot', { method: 'POST', body: { phone: d.get('phone') } });
+      closeSheet();
+      toast(r.message || 'وصلنا طلبك', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
 
   route('/login', async () => authScreen('login'));
   route('/register', async () => authScreen('register'));
@@ -889,6 +908,13 @@
           ${o.is_demo ? '<div class="help-note demo" style="margin-top:10px">الطلب ده بيانات تجريبية للعرض، مش طلب حقيقي من عميل.</div>' : ''}
         </div>
 
+        ${(o.total || o.paid) ? `<div class="card stack">
+          <b class="small">حساب الطلب</b>
+          <div class="quote-line"><span>الإجمالي</span><span>${money(o.total)}</span></div>
+          <div class="quote-line"><span>المدفوع</span><span style="color:var(--ok)">${money(o.paid)}</span></div>
+          <div class="quote-total"><span>المتبقي</span><b>${money(o.outstanding)}</b></div>
+        </div>` : ''}
+
         ${cancelled ? `<div class="help-note">الطلب ملغي${(o.events.find((e) => e.status === 'cancelled') || {}).note ? ': ' + esc(o.events.find((e) => e.status === 'cancelled').note) : ''}</div>` : ''}
         ${quoteCard}
         ${!cancelled ? `<div class="card"><div class="section-title" style="margin:0 0 10px"><h2 style="font-size:15px">تتبع الطلب</h2></div><div class="timeline">${timeline}</div></div>` : ''}
@@ -904,7 +930,20 @@
           ${o.technician_name ? `<div class="quote-line"><span>الفني</span><span>${esc(o.technician_name)}</span></div>` : ''}
           ${o.description ? `<p class="small muted">${esc(o.description)}</p>` : ''}
           ${o.report ? `<div class="help-note info"><b>تقرير الفني:</b> ${esc(o.report.diagnosis)}${o.report.work_done ? `<br><b>الشغل اللي اتعمل:</b> ${esc(o.report.work_done)}` : ''}</div>` : ''}
+          ${o.serial_no ? `<div class="quote-line"><span>رقم السيريال</span><span>${esc(o.serial_no)}</span></div>` : ''}
+          ${o.has_box || o.has_extra_strap ? `<div class="quote-line"><span>ملحقات</span><span>${[o.has_box ? 'علبة' : '', o.has_extra_strap ? 'سوار إضافي' : ''].filter(Boolean).join(' · ')}</span></div>` : ''}
           ${o.photos.length ? `<div class="photo-grid">${o.photos.map((p) => `<img src="${esc(p)}" alt="" loading="lazy">`).join('')}</div>` : ''}
+          ${(o.after_photos || []).length ? `<div class="tiny muted">بعد الإصلاح</div><div class="photo-grid">${o.after_photos.map((p) => `<img src="${esc(p)}" alt="" loading="lazy">`).join('')}</div>` : ''}
+        </div>
+
+        <div class="card stack">
+          <b class="small">أوراق الطلب</b>
+          <div class="btn-row" style="flex-wrap:wrap">
+            <a class="btn sm soft" href="/print/receipt/${o.id}" target="_blank" rel="noopener">إيصال الاستلام</a>
+            ${q ? `<a class="btn sm soft" href="/print/quote/${o.id}" target="_blank" rel="noopener">عرض السعر</a>` : ''}
+            ${o.warranty ? `<a class="btn sm soft" href="/print/warranty/${o.id}" target="_blank" rel="noopener">كارت الضمان</a>` : ''}
+          </div>
+          <p class="tiny muted">تقدر تطبعها أو تحفظها PDF من الموبايل.</p>
         </div>
 
         ${reviewBlock}
@@ -1131,6 +1170,8 @@
             </a>`).join('')}
         </div>
 
+        <button class="btn soft" data-act="change-pw">تغيير الباسورد</button>
+
         <div class="card stack">
           <b class="small">التطبيق على موبايلك</b>
           <p class="tiny muted">Qasas بيشتغل كتطبيق من غير متجر: يفتح على الشاشة الكاملة، والواجهة بتشتغل حتى لو النت قطع.</p>
@@ -1166,6 +1207,26 @@
     } catch (e) { toast(e.message, 'err'); }
   };
 
+  WC.actions['change-pw'] = () => {
+    openSheet(`
+      <h3>تغيير الباسورد</h3>
+      <form class="stack" data-form="change-pw">
+        <div class="field"><label>الباسورد الحالي</label><input class="input" name="current_password" type="password" autocomplete="current-password" required></div>
+        <div class="field"><label>الباسورد الجديد</label><input class="input" name="new_password" type="password" autocomplete="new-password" placeholder="6 حروف أو أرقام على الأقل" required></div>
+        <button class="btn gold" type="submit">حفظ</button>
+      </form>`);
+  };
+  WC.forms['change-pw'] = async (form) => {
+    const d = new FormData(form);
+    try {
+      await api('/api/auth/change-password', { method: 'POST', body: {
+        current_password: d.get('current_password'), new_password: d.get('new_password'),
+      } });
+      closeSheet();
+      toast('تم تغيير الباسورد', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+
   route('/account/warranties', async () => {
     if (!WC.S.user) return { redirect: '/login' };
     const { warranties } = await api('/api/warranties');
@@ -1186,6 +1247,7 @@
             <div class="row" style="gap:20px"><div><div class="tiny muted">من</div><div class="small bold">${esc(w.start_date)}</div></div>
               <div><div class="tiny muted">لحد</div><div class="small bold">${esc(w.end_date)}</div></div></div>
             <p class="tiny muted">${esc(w.terms || '')}</p>
+            <a class="btn sm soft" href="/print/warranty/${w.order_id}" target="_blank" rel="noopener">طباعة الكارت</a>
           </div>`).join('')}
       </div>`,
     });

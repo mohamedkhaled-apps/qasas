@@ -239,3 +239,44 @@ CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_events_order ON order_events(order_id);
 CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id);
+
+-- Money received against an order (deposit, installments, refunds). Every row
+-- posts a matching ledger entry so the finance page and the order agree.
+CREATE TABLE IF NOT EXISTS order_payments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id   INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'payment',
+  method     TEXT NOT NULL DEFAULT 'cash',
+  amount     INTEGER NOT NULL,
+  note       TEXT,
+  ledger_id  INTEGER,
+  created_by INTEGER,
+  created_at TEXT NOT NULL
+);
+
+-- "I forgot my password" requests. No SMS provider yet, so the shop calls the
+-- customer back and sets a temporary password from the dashboard.
+CREATE TABLE IF NOT EXISTS password_resets (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  phone      TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'pending',
+  handled_by INTEGER,
+  handled_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- Parts the technician consumed, deducted from stock when the report is filed.
+CREATE TABLE IF NOT EXISTS report_parts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_id  INTEGER NOT NULL REFERENCES technician_reports(id) ON DELETE CASCADE,
+  part_id    INTEGER NOT NULL REFERENCES parts(id),
+  qty        INTEGER NOT NULL,
+  unit_cost  INTEGER NOT NULL DEFAULT 0,
+  unit_sale  INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_payments_order ON order_payments(order_id);
+CREATE INDEX IF NOT EXISTS idx_resets_status ON password_resets(status);
+CREATE INDEX IF NOT EXISTS idx_report_parts ON report_parts(report_id);
