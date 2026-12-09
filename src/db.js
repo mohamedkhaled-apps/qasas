@@ -14,6 +14,9 @@ db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
 function all(sql, params = []) { return db.prepare(sql).all(...params); }
 function get(sql, params = []) { return db.prepare(sql).get(...params) || null; }
 function run(sql, params = []) { return db.prepare(sql).run(...params); }
+// One-time rename: the family name is Qasas = قصاص (not قصص).
+run("UPDATE settings SET value = 'Qasas – قصاص' WHERE key = 'shop_name' AND value = 'Qasas – قصص'");
+
 function tx(fn) {
   db.exec('BEGIN');
   try { const r = fn(); db.exec('COMMIT'); return r; }
@@ -64,7 +67,7 @@ const DEFAULT_SETTINGS = {
   pickup_fee: '50',
   delivery_fee: '50',
   commission_rate: '10',
-  shop_name: 'Qasas – قصص',
+  shop_name: 'Qasas – قصاص',
   shop_phone: '01000000001',
   city: 'الإسكندرية',
   currency: 'EGP',

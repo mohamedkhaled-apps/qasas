@@ -559,7 +559,16 @@
           <div class="field"><label>الموديل (اختياري)</label><input class="input" placeholder="5 Sports" value="${esc(r.model)}" data-change="req-model"></div>
         </div>
         <div id="est-box">${estimateBox(r.estimate)}</div>
-        <button class="btn gold" data-act="req-step" data-step="2" ${!r.service_type_id || !r.watch_type || r.brand.trim().length < 2 ? 'disabled' : ''}>التالي: المشكلة</button>`;
+        ${(() => {
+          const miss = [];
+          if (!r.service_type_id) miss.push('نوع الخدمة');
+          if (!r.watch_type) miss.push('نوع الساعة');
+          if (r.brand.trim().length < 2) miss.push('الماركة');
+          return `<div class="cta-dock">
+            <div class="cta-hint" id="req-cta-hint" ${miss.length ? '' : 'hidden'}>لسه محتاج: ${miss.join(' · ')}</div>
+            <button class="btn gold ${miss.length ? 'is-pending' : ''}" id="req-next-1" data-act="req-step" data-step="2">التالي: المشكلة</button>
+          </div>`;
+        })()}`;
     } else if (r.step === 2) {
       body = `
         <div class="field">
@@ -584,7 +593,15 @@
             <span class="hint">صور واضحة للساعة والزجاج بتساعد الفني يقدّر السعر بدقة.</span>
           </div>
         </div>
-        <button class="btn gold" data-act="req-step" data-step="3" ${!r.problem || r.description.trim().length < 10 ? 'disabled' : ''}>التالي: الاستلام والتواصل</button>`;
+        ${(() => {
+          const miss = [];
+          if (!r.problem) miss.push('المشكلة');
+          if (r.description.trim().length < 10) miss.push('وصف المشكلة');
+          return `<div class="cta-dock">
+            <div class="cta-hint" id="req-cta-hint2" ${miss.length ? '' : 'hidden'}>لسه محتاج: ${miss.join(' · ')}</div>
+            <button class="btn gold ${miss.length ? 'is-pending' : ''}" id="req-next-2" data-act="req-step" data-step="3">التالي: الاستلام والتواصل</button>
+          </div>`;
+        })()}`;
     } else {
       body = `
         <div class="field">
@@ -610,7 +627,7 @@
           ${r.estimate ? `<div class="quote-total" style="margin-top:8px"><span class="small">تقدير مبدئي</span><b style="font-size:15px">${moneyRange(r.estimate.min, r.estimate.max)}</b></div>` : ''}
           <p class="tiny muted" style="margin-top:6px">ده تقدير مبدئي. السعر النهائي بعد الفحص، وبيتبعتلك عرض سعر توافق عليه قبل أي شغل.</p>
         </div>
-        <button class="btn gold" data-act="req-submit">إرسال الطلب</button>`;
+        <div class="cta-dock"><button class="btn gold" data-act="req-submit">إرسال الطلب</button></div>`;
     }
 
     return shell({
@@ -658,13 +675,33 @@
   WC.actions['req-watch'] = (d) => { WC.S.req.watch_type = d.code; rerenderRequest(); fetchEstimate(); };
   WC.actions['req-problem'] = (d) => { WC.S.req.problem = d.code; rerenderRequest(); };
   WC.actions['req-pickup'] = (d) => { WC.S.req.pickup_method = d.code; rerenderRequest(); };
+  function reqMissing1(r) {
+    const miss = [];
+    if (!r.service_type_id) miss.push('نوع الخدمة');
+    if (!r.watch_type) miss.push('نوع الساعة');
+    if (r.brand.trim().length < 2) miss.push('الماركة');
+    return miss;
+  }
+  function reqMissing2(r) {
+    const miss = [];
+    if (!r.problem) miss.push('المشكلة');
+    if (r.description.trim().length < 10) miss.push('وصف المشكلة');
+    return miss;
+  }
   WC.actions['req-step'] = (d) => {
     const step = Number(d.step);
     const r = WC.S.req;
-    if (step === 2 && (!r.service_type_id || !r.watch_type || r.brand.trim().length < 2)) return toast('كمّل اختيار الخدمة والماركة', 'err');
-    if (step === 3 && (!r.problem || r.description.trim().length < 10)) return toast('اختار المشكلة واكتب وصف', 'err');
+    if (step === 2) {
+      const miss = reqMissing1(r);
+      if (miss.length) return toast('اختار الأول: ' + miss.join(' · '), 'err');
+    }
+    if (step === 3) {
+      const miss = reqMissing2(r);
+      if (miss.length) return toast('كمّل الأول: ' + miss.join(' · '), 'err');
+    }
     r.step = step;
     rerenderRequest();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   WC.actions['req-photo'] = () => document.getElementById('photo-input').click();
   WC.actions['req-photo-del'] = (d) => { WC.S.req.photos.splice(Number(d.i), 1); rerenderRequest(); };
@@ -1242,10 +1279,20 @@
     if (!el) return;
     if (el.dataset.change === 'req-desc') {
       WC.S.req.description = el.value;
-      const btn = document.querySelector('[data-act="req-step"][data-step="3"]');
-      if (btn) btn.disabled = !(WC.S.req.problem && WC.S.req.description.trim().length >= 10);
+      const btn = document.getElementById('req-next-2');
+      const hint = document.getElementById('req-cta-hint2');
+      const miss2 = reqMissing2(WC.S.req);
+      if (btn) btn.classList.toggle('is-pending', miss2.length > 0);
+      if (hint) { hint.hidden = miss2.length === 0; hint.textContent = miss2.length ? ('لسه محتاج: ' + miss2.join(' · ')) : ''; }
     }
-    if (el.dataset.change === 'req-brand') WC.S.req.brand = el.value;
+    if (el.dataset.change === 'req-brand') {
+      WC.S.req.brand = el.value;
+      const btn = document.getElementById('req-next-1');
+      const hint = document.getElementById('req-cta-hint');
+      const miss1 = reqMissing1(WC.S.req);
+      if (btn) btn.classList.toggle('is-pending', miss1.length > 0);
+      if (hint) { hint.hidden = miss1.length === 0; hint.textContent = miss1.length ? ('لسه محتاج: ' + miss1.join(' · ')) : ''; }
+    }
   });
   document.addEventListener('change', (e) => {
     const input = e.target;
