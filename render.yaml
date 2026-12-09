@@ -1,0 +1,19 @@
+# Render Blueprint — free web service.
+# ملاحظة مهمة: الخطة المجانية في Render مالهاش قرص دائم،
+# فقاعدة البيانات والصور بيتمسحوا مع كل إعادة نشر أو إعادة تشغيل.
+# لتشغيل حقيقي: غيّر plan إلى starter وأضف disk (شوف docs/GO-LIVE.md).
+services:
+  - type: web
+    name: qasas
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev && npm run seed
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TECH_PASSWORD
+        sync: false
+      - key: COOKIE_SECURE
+        value: "1"

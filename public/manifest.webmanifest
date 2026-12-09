@@ -1,0 +1,101 @@
+{
+  "id": "/?app=qasas",
+  "name": "Qasas – قصص",
+  "short_name": "Qasas",
+  "description": "صيانة وبيع وشراء الساعات في مصر: طلب صيانة، استلام من البيت، عرض سعر توافق عليه، ضمان مكتوب، ومتابعة الطلب خطوة بخطوة.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "portrait",
+  "background_color": "#f7f4ee",
+  "theme_color": "#0b1a2b",
+  "categories": [
+    "shopping",
+    "lifestyle",
+    "utilities"
+  ],
+  "icons": [
+    {
+      "src": "/img/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/img/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/img/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "اطلب صيانة",
+      "short_name": "صيانة",
+      "url": "/#/request",
+      "icons": [
+        {
+          "src": "/img/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "سوق الساعات",
+      "short_name": "المتجر",
+      "url": "/#/shop",
+      "icons": [
+        {
+          "src": "/img/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "طلباتي",
+      "short_name": "طلباتي",
+      "url": "/#/orders",
+      "icons": [
+        {
+          "src": "/img/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/img/screens/home.png",
+      "sizes": "728x1577",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "الرئيسية: اطلب صيانة، بيع، أو اشتري ساعة"
+    },
+    {
+      "src": "/img/screens/quote.png",
+      "sizes": "728x1577",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "متابعة الطلب والموافقة على عرض السعر"
+    },
+    {
+      "src": "/img/screens/admin.png",
+      "sizes": "1320x871",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "لوحة الإدارة: الطلبات وعروض السعر والضمان"
+    }
+  ]
+}
